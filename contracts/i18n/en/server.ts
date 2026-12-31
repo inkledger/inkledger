@@ -26,6 +26,7 @@ export const server = {
     off: "Reading the server's repositories is turned off for you (Settings › Agent access). Work on the files in the folder where you run.",
     whichRepo: "Say which repository: {names}.",
     preparing: "The copy of {folder} is being prepared: try again in a minute.",
+    copyFailed: "There is no copy of {folder} to read: the server couldn't make one, and keeps trying by itself. An administrator sees why in Settings › Repositories.",
     ticketGone: "That answer is no longer kept: ask the question again.",
     unknown: "There is no repository {folder} open to you here: code_sources lists the ones there are.",
     moved: "{folder} is now the name of another repository. The one you read under that name in this conversation is now {now}. Say which one you mean; to read the other, ask again.",
@@ -470,9 +471,9 @@ export const server = {
     noIssuesScope: "This agent key can't write on the tracker: in the inkledger app, open Settings › Agent access › Link again, and allow commenting and changing status on the tracker.",
     noTimerScope: "This agent key can't track or log your time: in the inkledger app, open Settings › Agent access › Link again, and allow tracking time on your issues.",
     badBody: "The request body must be a JSON object.",
-    readFailed: "Its tracker couldn't be read now.",
     databaseGone: "The inkledger database isn't answering, so nothing was read or written: try again in a minute.",
     databaseGoneWriting: "The inkledger database stopped answering while this was being written, so it may have been saved: check before asking again.",
+    readFailed: "Its tracker couldn't be read now.",
   },
   mails: {
     notFound: "Mail not found",

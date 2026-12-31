@@ -26,6 +26,7 @@ export const server: Shape<typeof en> = {
     off: "La lettura dei repository del server è spenta per te (Impostazioni › Accesso agenti). Lavora sui file della cartella in cui sei.",
     whichRepo: "Indica quale repository: {names}.",
     preparing: "La copia di {folder} è in preparazione: riprova tra un minuto.",
+    copyFailed: "Non c'è una copia di {folder} da leggere: il server non è riuscito a farla e continua a riprovare da solo. Un amministratore vede il motivo in Impostazioni › Repository.",
     ticketGone: "Quella risposta non è più conservata: rifai la domanda.",
     unknown: "Qui non c'è un repository {folder} aperto a te: code_sources elenca quelli che ci sono.",
     moved: "{folder} ora è il nome di un altro repository. Quello che hai letto con quel nome in questa conversazione adesso è {now}. Indica quale intendi; per leggere l'altro, chiedi di nuovo.",
@@ -478,9 +479,9 @@ export const server: Shape<typeof en> = {
     noIssuesScope: "Questa chiave agente non può scrivere sul tracker: nell'app inkledger apri Impostazioni › Accesso agenti › Ricollega e consenti commenti e cambi di stato sul tracker.",
     noTimerScope: "Questa chiave agente non può tracciare né registrare il tuo tempo: nell'app inkledger apri Impostazioni › Accesso agenti › Ricollega e consenti la registrazione del tempo sulle tue issue.",
     badBody: "Il corpo della richiesta deve essere un oggetto JSON.",
-    readFailed: "Ora il suo tracker non si riesce a leggere.",
     databaseGone: "Il database di inkledger non risponde, quindi non è stato letto né scritto nulla: riprova tra un minuto.",
     databaseGoneWriting: "Il database di inkledger ha smesso di rispondere durante la scrittura, che potrebbe essere stata salvata: controlla prima di ripetere la richiesta.",
+    readFailed: "Ora il suo tracker non si riesce a leggere.",
   },
   mails: {
     notFound: "Mail non trovata",

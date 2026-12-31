@@ -2233,6 +2233,7 @@ export const settings: Shape<typeof en> = {
       signInSoon: "Si possono leggere fino al {date}: poi serve di nuovo l'accesso aziendale.",
       signInWith: "Accedi di nuovo con {name}",
       preparing: "la copia è in preparazione",
+      failed: "ancora nessuna copia: il server non è riuscito a farla e riprova da solo, un amministratore vede il motivo",
       behind: "può essere indietro rispetto al branch",
     },
     split: {

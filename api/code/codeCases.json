@@ -83,6 +83,67 @@
     }
   },
   {
+    "name": "a copy that can't be made",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "refused",
+          "code": "preparing",
+          "message": "There is no copy of payroll to read: the server couldn't make one, and keeps trying by itself. An administrator sees why in Settings › Repositories.",
+          "forget": {
+            "folders": [],
+            "keys": []
+          }
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "one of all that can't be copied",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "shop@aaaa",
+          "part": 1,
+          "parts": 1,
+          "ticket": null,
+          "stamp": "3c792f19f5ade7cd452a8b3c",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [
+            {
+              "folder": "payroll",
+              "why": "failed"
+            }
+          ],
+          "renamed": [],
+          "error": false
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
     "name": "an earlier version",
     "exchanges": [
       {

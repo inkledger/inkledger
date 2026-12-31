@@ -12,7 +12,7 @@ import { foldersFor, parseCodeCall, rulesIdOf, sourceKeyOf } from "./tools";
 // to codeCases.json, and the desktop app's side is held to the same ones (src-tauri/src/code_reading.rs).
 
 const COMMIT = { one: "a".repeat(40), two: "b".repeat(40), other: "c".repeat(40) };
-type Repo = { id: number; name: string; url: string; sourceVersion: number; deny: string[]; ready: string | null; kept: string[] };
+type Repo = { id: number; name: string; url: string; sourceVersion: number; deny: string[]; ready: string | null; kept: string[]; failed?: boolean };
 const repo = (id: number, name: string, more: Partial<Repo> = {}): Repo => ({ id, name, url: `ssh://git@host.example/${name}.git`, sourceVersion: 1, deny: [".env"], ready: COMMIT.one, kept: [], ...more });
 
 type Exchange = { ask: "start" | "more"; part: number; reply: CodeReply };
@@ -54,7 +54,7 @@ function world(repos: Repo[], o: { partChars?: number } = {}) {
       compose: (_call, results) => ({ text: results.map((r) => r.result.text).join("\n"), error: false }),
     });
   const readings = make(60_000);
-  const sourceOf = (r: Repo): OpenSource => ({ id: r.id, key: sourceKeyOf(r), name: r.name, folder: foldersFor(state.repos).get(r.id)!, deny: r.deny, rulesId: rulesIdOf(r.deny), remote: null });
+  const sourceOf = (r: Repo): OpenSource => ({ id: r.id, key: sourceKeyOf(r), name: r.name, folder: foldersFor(state.repos).get(r.id)!, deny: r.deny, rulesId: rulesIdOf(r.deny), remote: null, failed: r.failed ?? false });
   const as = (who: string, over: Partial<ReadingDeps> = {}): ReadingDeps => ({
     reader: who.padEnd(16, "_"),
     open: async () => {
@@ -132,6 +132,17 @@ describe("a reading, from the server to the runner and back", () => {
     expect(all).toMatchObject({ status: "done", text: "shop@aaaa", skipped: [{ folder: "payroll", why: "preparing" }] });
     kept("being prepared", [{ ask: "start", part: 1, reply: alone }]);
     kept("one of all being prepared", [{ ask: "start", part: 1, reply: all }]);
+  });
+
+  it("says a copy the server can't make is not one on its way, by name and in a search over all, and never why", async () => {
+    const w = world([repo(1, "Shop"), repo(2, "Payroll", { ready: null, failed: true })]);
+    w.letIn("ada", 1, 2);
+    const alone = await readCodeAs(w.as("ada"), grep("/inkledger/payroll"));
+    expect(alone).toMatchObject({ status: "refused", code: "preparing", message: t("server.code.copyFailed", { folder: "payroll" }) });
+    const all = await readCodeAs(w.as("ada"), grep());
+    expect(all).toMatchObject({ status: "done", text: "shop@aaaa", skipped: [{ folder: "payroll", why: "failed" }] });
+    kept("a copy that can't be made", [{ ask: "start", part: 1, reply: alone }]);
+    kept("one of all that can't be copied", [{ ask: "start", part: 1, reply: all }]);
   });
 
   it("leaves the repositories the reader has on their computer out of a search over all, not of one that names them", async () => {

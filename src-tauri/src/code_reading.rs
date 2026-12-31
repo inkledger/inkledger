@@ -241,6 +241,7 @@ fn said(reply: &Value, whole: &str, error: bool) -> String {
         let why = match text(s, "/why") {
             "local" => "it is on this computer, read the local files",
             "preparing" => "its copy is being prepared",
+            "failed" => "there is no copy, as the server couldn't make one (an administrator sees why)",
             "commitGone" => "this conversation's version is no longer kept, ask again for the latest",
             _ => "it can't be read now",
         };
@@ -340,6 +341,14 @@ mod tests {
     #[test]
     fn says_what_was_not_searched() {
         assert!(play("one of all being prepared").0.contains("NOT searched: /inkledger/payroll"));
+    }
+
+    #[test]
+    fn says_a_copy_that_cannot_be_made_is_not_on_its_way() {
+        let (alone, error, _) = play("a copy that can't be made");
+        assert!(error && alone.contains("couldn't make one"), "{alone}");
+        let (all, _, _) = play("one of all that can't be copied");
+        assert!(all.contains("NOT searched: /inkledger/payroll: there is no copy"), "{all}");
     }
 
     #[test]

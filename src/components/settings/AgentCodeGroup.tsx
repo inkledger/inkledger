@@ -53,7 +53,7 @@ export function AgentCodeGroup() {
   );
 }
 
-const readAt = (r: CodeSource) => (r.commit === null ? t("settings.agents.code.preparing") : readyAt(r));
+const readAt = (r: CodeSource) => (r.commit !== null ? readyAt(r) : t(r.failed ? "settings.agents.code.failed" : "settings.agents.code.preparing"));
 
 /** Why nothing can be read now, as the server says it, or until when it can; off by choice is said by the switch. */
 function WhyNot({ mine: { reason, message, signIn, on } }: { mine: CodeSources }) {

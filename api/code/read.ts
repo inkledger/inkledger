@@ -14,7 +14,7 @@ import { recordIn, type AuditRequest } from "../lib/audit";
 import { derivedKeys } from "../lib/crypto";
 import { userById } from "../queries/accounts";
 import { getDb } from "../queries/connection";
-import { openFor, readingState, refusalOf, standingOf } from "./access";
+import { copyFailed, openFor, readingState, refusalOf, standingOf } from "./access";
 import { leaveCodeAs, moreCodeAs, readCodeAs, SAID, type CodeAsk, type ReadingDeps, type ReadingRunner } from "./reading";
 import { currentRunner, RunnerUnavailable } from "./runner/client";
 import { remoteOf, sourceKeyOf } from "./tools";
@@ -48,6 +48,7 @@ export async function sourcesOf(user: Reader, now = new Date()): Promise<CodeSou
       committedAt: iso(r.readyAt),
       checkedAt: iso(r.checkedAt),
       behind: r.readyCommit !== null && r.copyError !== null,
+      failed: copyFailed(r),
       projects: [...new Set(links.filter((l) => l.id === r.id).map((l) => l.key))],
       remotes: [remoteOf(r.url)].filter((x) => x !== null),
       excludes: excludedBy(deny),

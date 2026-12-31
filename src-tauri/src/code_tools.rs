@@ -639,12 +639,13 @@ impl Code {
                 let mut out = json!({ "path": format!("{ROOT}{}", text(r, "folder")) });
                 // Only what says something: the list is read again at each step.
                 let lags = r.get("behind") == Some(&json!(true));
-                for k in ["name", "branch", "commit", "committedAt", "checkedAt", "behind", "projects"] {
+                for k in ["name", "branch", "commit", "committedAt", "checkedAt", "behind", "failed", "projects"] {
                     let v = r.get(k).cloned().unwrap_or(Value::Null);
                     let said = match k {
                         "name" => text(r, k) != text(r, "folder"),
                         "checkedAt" => lags,
                         "behind" => lags,
+                        "failed" => v == json!(true),
                         "projects" => v.as_array().is_some_and(|p| !p.is_empty()),
                         _ => true,
                     };

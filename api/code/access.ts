@@ -112,12 +112,15 @@ export function refusalOf(s: Standing | null, runner: CopiesRunner): Extract<Ope
   return runner === "ok" ? null : RUNNER_CODES[runner];
 }
 
+/** No copy to read, and the last try at one failed: an administrator sees why. */
+export const copyFailed = (r: Pick<AiRepository, "readyCommit" | "copyError">): boolean => r.readyCommit === null && r.copyError !== null;
+
 /** What is open to a person now, by which rules (reading.ts): asked of the database every time. `held`: for a text read already, the runner isn't asked. */
 export async function openFor(user: Pick<User, "id">, now = new Date(), held = false): Promise<Opened> {
   const [s, runner] = await Promise.all([standingOf(user.id, now), held ? ("ok" as const) : readingState()]);
   const code = refusalOf(s, runner);
   if (code !== null || !s) return { ok: false, code: code ?? "none" };
-  return { ok: true, sources: s.repos.map(({ row, folder, deny }): OpenSource => ({ id: row.id, key: sourceKeyOf(row), name: row.name, folder, deny, rulesId: rulesIdOf(deny), remote: remoteOf(row.url) })) };
+  return { ok: true, sources: s.repos.map(({ row, folder, deny }): OpenSource => ({ id: row.id, key: sourceKeyOf(row), name: row.name, folder, deny, rulesId: rulesIdOf(deny), remote: remoteOf(row.url), failed: copyFailed(row) })) };
 }
 
 /** Whether a person's agents read the server's copies (on unless they turned it off). */

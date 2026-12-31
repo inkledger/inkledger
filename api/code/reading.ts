@@ -19,6 +19,8 @@ export type OpenSource = {
   rulesId: string;
   /** Where it comes from (null: not told by its address): what tells a submodule */
   remote: Remote | null;
+  /** No copy yet, and the last try at one failed: not one being made */
+  failed: boolean;
 };
 export type Opened = { ok: true; sources: OpenSource[] } | { ok: false; code: Extract<CodeRefusal, "none" | "off" | "signInAgain" | "provisioningOff" | "runnerOff" | "runnerDown" | "runnerOutdated"> };
 
@@ -109,6 +111,7 @@ async function checked(d: ReadingDeps, answer: ReadAnswer, /** The folders it wa
     if (answer.code === "tooBig") return refused("tooBig", tooBig(d.say, answer.detail));
     // At the reader's own limit, not everyone's: the runner says which.
     if (answer.code === "busy" && answer.detail !== null) return refused("busy", answer.detail);
+    if (answer.code === "preparing" && about?.failed) return refused("preparing", d.say("server.code.copyFailed", { folder: about.folder }));
     return refused(answer.code, d.say(SAID[answer.code], { folder: about?.folder ?? asked }), answer.code === "commitGone" && answer.key !== null ? { keys: [answer.key] } : {});
   }
   const read = answer.sources.flatMap((s) => {
@@ -129,7 +132,7 @@ async function checked(d: ReadingDeps, answer: ReadAnswer, /** The folders it wa
     ticket: answer.ticket,
     stamp: answer.stamp,
     sources: read.map(({ source, at }): SourceRead => ({ key: at.key, folder: source.folder, branch: at.branch, readCommit: at.readCommit, committedAt: at.committedAt, latestCommit: at.latestCommit })),
-    skipped: answer.skipped.map((s) => ({ folder: by.get(s.key)?.folder ?? "", why: s.why })),
+    skipped: answer.skipped.map((s) => ({ folder: by.get(s.key)?.folder ?? "", why: s.why === "preparing" && by.get(s.key)?.failed ? "failed" : s.why })),
     renamed: (answer.renamed ?? []).map(({ key, from }) => ({ from, to: by.get(key)?.folder ?? "" })),
     error: answer.error,
   };

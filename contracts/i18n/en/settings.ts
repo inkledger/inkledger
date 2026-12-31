@@ -2106,6 +2106,7 @@ export const settings = {
       signInSoon: "They can be read until {date}: then your company sign-in is asked again.",
       signInWith: "Sign in again with {name}",
       preparing: "its copy is being made",
+      failed: "no copy yet: the server couldn't make one and keeps trying, an administrator sees why",
       behind: "may be behind the branch",
     },
     split: {

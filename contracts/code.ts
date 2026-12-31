@@ -90,6 +90,8 @@ export type CodeSource = {
   checkedAt: string | null;
   /** The last look failed: the copy may be behind its branch */
   behind: boolean;
+  /** There is no copy, and the last try at one failed: an administrator sees why (Settings › Repositories) */
+  failed: boolean;
   /** The projects it belongs to, by key */
   projects: string[];
   /** Where a clone of it comes from: how the app tells one on the reader's computer */
@@ -183,7 +185,7 @@ export const CODE_REFUSALS = [
   "off", // they turned it off
   "signInAgain", // their company sign-in is too old (SSO)
   "provisioningOff", // SCIM keeps their account, and their provider is off or has no token in use: signing in again doesn't help
-  "preparing", // no copy ready yet, or one with today's rules
+  "preparing", // no copy ready yet, or one with today's rules (`message` says when making it failed)
   "commitGone", // the version of this conversation is no longer kept
   "moved", // the folder's name is now another repository's
   "sourceChanged", // the address now leads to another project

@@ -101,7 +101,7 @@ describe("what is open to a person", () => {
     expect(await openFor(reader)).toEqual({ ok: false, code: "none" });
     await opened(r);
     const deny = [...DENY_DEFAULTS].sort();
-    expect(await openFor(reader)).toEqual({ ok: true, sources: [{ id: r.id, key: sourceKeyOf(r), name: "Shop Web", folder: "shop-web", deny, rulesId: rulesIdOf(deny), remote: { host: "10.0.0.7", path: "acme/shop" } }] });
+    expect(await openFor(reader)).toEqual({ ok: true, sources: [{ id: r.id, key: sourceKeyOf(r), name: "Shop Web", folder: "shop-web", deny, rulesId: rulesIdOf(deny), remote: { host: "10.0.0.7", path: "acme/shop" }, failed: false }] });
     expect(await openFor(admin)).toEqual({ ok: false, code: "none" });
     await as(reader).code.setMine({ on: false });
     expect(await openFor(reader)).toEqual({ ok: false, code: "off" });
@@ -143,6 +143,22 @@ describe("what is open to a person", () => {
     useRunnerForTests(runner());
     expect(await openFor(reader)).toEqual({ ok: false, code: "runnerOutdated" });
     expect(await sourcesOf(reader)).toMatchObject({ on: true, runner: "outdated", reason: "runnerOutdated", message: expect.stringContaining("runner") });
+  });
+
+  it("no copy yet, and the last try at one failed: said to who reads it, without the reason; with a copy, it is behind", async () => {
+    const r = await repo();
+    await opened(r);
+    const seen = async () => {
+      const { repositories } = await sourcesOf(reader);
+      const open = await openFor(reader);
+      return [repositories[0].failed, repositories[0].behind, open.ok && open.sources[0].failed];
+    };
+    expect(await seen()).toEqual([false, false, false]);
+    await q("UPDATE ai_repositories SET copy_error = 'repoAuth' WHERE id = ?", r.id);
+    expect(await seen()).toEqual([true, false, true]);
+    expect(JSON.stringify((await sourcesOf(reader)).repositories)).not.toContain("repoAuth");
+    await q("UPDATE ai_repositories SET ready_commit = ? WHERE id = ?", COMMIT, r.id);
+    expect(await seen()).toEqual([false, true, false]);
   });
 
   it("what the app needs to tell a clone here, and what no answer shows", async () => {

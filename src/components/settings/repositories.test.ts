@@ -5,6 +5,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { REPO_STATES, type CodeSources, type CopiesStatus, type RepoReaders, type RepositoryView } from "@contracts/code";
+import { t } from "@/i18n";
 import { fakeTrpc, fakeWindow, type FakeQuery } from "@/lib/testing/fakeTrpc";
 import { COPY, https, NOW, repo } from "@/lib/testing/repoFixture";
 
@@ -157,7 +158,7 @@ describe("the access", () => {
 });
 
 describe("what one's own agents read", () => {
-  const source = { id: 1, key: "k", name: "Shop", folder: "shop", branch: "main", commit: COPY.commit, committedAt: "2026-12-30T09:00:00Z", checkedAt: null, behind: false, projects: ["DEMO"], remotes: [], excludes: [] };
+  const source = { id: 1, key: "k", name: "Shop", folder: "shop", branch: "main", commit: COPY.commit, committedAt: "2026-12-30T09:00:00Z", checkedAt: null, behind: false, failed: false, projects: ["DEMO"], remotes: [], excludes: [] };
   const mine = (over: Partial<CodeSources> = {}) => {
     queries["code.mine"] = { data: { on: true, runner: "ok", reason: null, message: null, signIn: null, repositories: [source], ...over } satisfies CodeSources };
     queries["sso.loginOptions"] = { data: { providers: [{ id: 3, name: "Example ID" }], enforced: false } };
@@ -168,6 +169,13 @@ describe("what one's own agents read", () => {
     const text = mine();
     expect(text).toContain("Use inkledger's repositories");
     expect(text).toMatch(/main at 9f2c4e1b7a, .*DEMO/);
+  });
+  it("no copy yet: on its way, or not possible for now", () => {
+    const none = { ...source, commit: null, committedAt: null };
+    expect(mine({ repositories: [none] })).toContain(t("settings.agents.code.preparing"));
+    const text = mine({ repositories: [{ ...none, failed: true }] });
+    expect(text).toContain(t("settings.agents.code.failed"));
+    expect(text).not.toContain(t("settings.agents.code.preparing"));
   });
   it("a server that keeps none: nothing at all, with repositories open to them too", () => {
     expect(mine({ runner: "off", reason: "none", repositories: [] })).toBe("");
