@@ -45,6 +45,11 @@ export function wordsOf(command: string): Words {
     }
   }
   if (word !== null) words.push(word);
+  // --format=%h %ad %s with no quotes: what begins with % is neither a revision nor a path, so it goes on.
+  for (let i = 1; i < words.length && words[i] !== "--"; ) {
+    if (words[i].startsWith("%") && /^--(?:format|pretty)=/.test(words[i - 1])) words.splice(i - 1, 2, `${words[i - 1]} ${words[i]}`);
+    else i++;
+  }
   return SHELL.test(bare) ? { ok: false, error: ONE_COMMAND } : { ok: true, words };
 }
 

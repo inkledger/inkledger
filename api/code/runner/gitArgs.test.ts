@@ -19,6 +19,7 @@ describe("a git command, read word by word", () => {
     ["log --author='CORP\\ada'", ["log", "--author=CORP\\ada"]],
     // A | in the text of an option, with no quotes: no shell reads this line, so it isn't a pipe.
     ["log -E --grep=fix(es)?|bug --format=%h|%ad|%s -5", ["log", "-E", "--grep=fix(es)?|bug", "--format=%h|%ad|%s", "-5"]],
+    ["log --format=%h %ad %s -5 -- %x", ["log", "--format=%h %ad %s", "-5", "--", "%x"]],
     ["log --grep one|two -Ga|b", ["log", "--grep", "one|two", "-Ga|b"]],
     ["log --grep=sort\\|head", ["log", "--grep=sort\\|head"]],
     ["log --grep=headers|category", ["log", "--grep=headers|category"]],
