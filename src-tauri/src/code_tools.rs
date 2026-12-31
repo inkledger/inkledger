@@ -159,7 +159,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
         ),
         tool(
             "code_read",
-            "Reads files of inkledger's repositories, lines numbered: up to 10 at once, so ask together for the ones you need. Of a long one read only the part you need (code_grep gives the line numbers). A folder gives its list.",
+            "Reads files of inkledger's repositories, lines numbered. When you already know which part you need (code_grep gives the line numbers), read only that part, with offset and limit. Up to 10 at once, when you know you need each of them: not to see which one matters, code_grep says it. A folder gives its list.",
             json!({
                 "files": { "type": "array", "minItems": 1, "maxItems": 10, "items": {
                     "type": "object",
