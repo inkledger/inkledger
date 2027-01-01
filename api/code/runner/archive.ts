@@ -19,6 +19,7 @@ import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setImmediate as breathe } from "node:timers/promises";
+import { causeOf } from "./causes";
 import { PACKING } from "./git";
 
 /** git started on a repository, no key and no network (git.ts `started`). */
@@ -60,7 +61,7 @@ const ended = (child: ChildProcess, what: string): Promise<void> => {
   child.stderr?.setEncoding("utf8").on("data", (d: string) => (said = (said + d).slice(-2_000)));
   const over = new Promise<void>((resolve, reject) => {
     child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve() : reject(new ArchiveFailure(`${what}: exit ${code}: ${said.trim().slice(-500)}`))));
+    child.on("close", (code, signal) => (code === 0 ? resolve() : reject(new ArchiveFailure(`${what}: ${causeOf(said, signal ?? `exit ${code}`)}`))));
   });
   // Whoever stops reading its output first never comes to wait for its end: that failure is theirs to tell.
   over.catch(() => undefined);
@@ -224,16 +225,16 @@ async function held(read: StartGit): Promise<Set<string>> {
   return blobs;
 }
 
-/** Nothing left out may be there, and nothing else may be missing: else the archive is not used. */
-function check(there: ReadonlySet<string>, wanted: ReadonlyMap<string, boolean>, excluded: Excluded, only: boolean): void {
+/** Nothing left out may be there, nothing else may be missing, and nothing may have come that wasn't asked for: else the archive is not used. `had`: what was there before. */
+function check(there: ReadonlySet<string>, wanted: ReadonlyMap<string, boolean>, excluded: Excluded, had: ReadonlySet<string>): void {
   const standing = new Set<string>();
   for (const [h, stands] of excluded) {
     if (there.has(h)) throw new ArchiveFailure("a content left out is in the archive");
     if (!there.has(stands)) throw new ArchiveFailure("a placeholder is missing");
-    if (only) standing.add(stands);
+    standing.add(stands);
   }
   for (const [h, kept] of wanted) if (kept ? !there.has(h) : !there.has(h) && !excluded.has(h)) throw new ArchiveFailure("a content is missing from the archive");
-  if (only) for (const h of there) if (wanted.get(h) !== true && !standing.has(h)) throw new ArchiveFailure("a content nobody asked for is in the archive");
+  for (const h of there) if (wanted.get(h) !== true && !standing.has(h) && !had.has(h)) throw new ArchiveFailure("a content nobody asked for is in the archive");
 }
 
 /** The commit graph lets git walk a long history fast; only read with --no-replace-objects (git leaves it aside where there are replacements). */
@@ -261,21 +262,19 @@ export async function buildArchive(git: ArchiveGit, archive: string, tip: string
   const excluded = await writePlaceholders(git.read, [...contents].flatMap(([h, may]) => (may ? [] : [h])));
   await writeRefs(archive, tip, excluded);
   await writeGraph(git.read, false);
-  check(await held(git.read), contents, excluded, true);
+  check(await held(git.read), contents, excluded, new Set());
   return { kept: kept.length, excluded: excluded.size };
 }
 
-/** An archive brought to `tip`, with the rules it was made with; it fails, nothing touched, unless all it has comes from `tip`'s own history (it doesn't on a branch written again). A content left out until now that came to a path that may be read is there from now on. */
+/** An archive brought to `tip`, with the rules it was made with; it fails, nothing touched, unless its last update was finished and all it has comes from `tip`'s own history (it doesn't on a branch written again). A content left out until now that came to a path that may be read is there from now on. */
 export async function updateArchive(git: ArchiveGit, archive: string, tip: string, denied: Denied): Promise<{ kept: number; excluded: number }> {
   const before = await refsOf(archive);
-  const reach = await reachOf(archive);
-  if (!before || reach === null) throw new ArchiveFailure("not an archive");
-  if (reach !== tip) {
-    const within = git.full(["merge-base", "--is-ancestor", reach, tip]);
-    out(within).resume();
-    await ended(within, "its branch was written again");
-  }
+  // Cut off half way, what is there can't be told from what should be.
+  if (!before || (await reachOf(archive)) !== before.tip) throw new ArchiveFailure("not an archive, or its last update was cut off");
   if (before.tip === tip) return { kept: 0, excluded: before.excluded.size };
+  const within = git.full(["merge-base", "--is-ancestor", before.tip, tip]);
+  out(within).resume();
+  await ended(within, "its branch was written again");
   const range = [tip, `^${before.tip}`];
   const contents = await contentsOf(git.full, range, denied);
   const had = await held(git.read);
@@ -286,7 +285,7 @@ export async function updateArchive(git: ArchiveGit, archive: string, tip: strin
   const fresh = [...contents].flatMap(([h, may]) => (!may && !had.has(h) && !excluded.has(h) ? [h] : []));
   await pack(git.full, archive, range, kept);
   for (const [h, stands] of await writePlaceholders(git.read, fresh)) excluded.set(h, stands);
-  check(await held(git.read), contents, excluded, false);
+  check(await held(git.read), contents, excluded, had);
   await writeRefs(archive, tip, excluded);
   await writeGraph(git.read, true);
   return { kept: kept.length, excluded: excluded.size };

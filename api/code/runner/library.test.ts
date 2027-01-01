@@ -457,7 +457,13 @@ describe("the copies people read", { timeout: 240_000 }, () => {
     const root = join(base, "root-half");
     const real = createGit({ root, protocol: "file" });
     let broken = false;
-    const w = library({ git: { ...real, filesOf: (...args) => (broken ? Promise.reject(new Error("cut off")) : real.filesOf(...args)) } }, root);
+    const w = library({ git: { ...real, take: async (dir, commit, kept) => {
+      if (broken && commit) {
+        broken = false;
+        throw new Error("cut off");
+      }
+      return real.take(dir, commit, kept);
+    } } }, root);
     const r = repo(1, h, { deny: [".env"] });
     const before = h.commit({ ".env": SECRET });
     const blob = h.sh("rev-parse", "HEAD:.env");
@@ -465,10 +471,181 @@ describe("the copies people read", { timeout: 240_000 }, () => {
     h.commit({ "key.txt": SECRET });
     broken = true;
     expect(await w.look(r)).toMatchObject([{ error: "failed", ready: { commit: before } }]);
-    broken = false;
     h.sh("reset", "-q", "--hard", before);
     expect(await w.look(r)).toMatchObject([{ error: null, ready: { commit: before } }]);
     expect(await holds(w, source(r), blob)).toBe(false);
+  });
+
+  it.each(["down", "another project", "started again"])("reads the version ready from an archive of its own once a later copy failed half way, its host %s", async (then) => {
+    const h = host();
+    const root = join(base, `root-half-${++made}`);
+    const real = createGit({ root, protocol: "file" });
+    // The archive in use is at the next commit already: what comes after fails once, or the runner stops there.
+    let cut: "fails" | "stops" | null = null;
+    const w: ReturnType<typeof library> = library({
+      git: {
+        ...real,
+        take: async (dir, commit, kept) => {
+          const how = cut;
+          cut = null;
+          if (how === "stops") w.lib.stop();
+          if (how !== null) throw new Error("cut off");
+          return real.take(dir, commit, kept);
+        },
+      },
+    }, root);
+    const r = repo(1, h, { deny: [".env"] });
+    const before = h.commit({ ".env": SECRET });
+    const blob = h.sh("rev-parse", "HEAD:.env");
+    await w.look(r);
+    h.commit({ "key.txt": SECRET });
+    cut = then === "started again" ? "stops" : "fails";
+    await w.look(r);
+    // Dropped by its branch since: that content is in no file that may be read, and the host doesn't say so.
+    h.sh("reset", "-q", "--hard", before);
+    if (then === "another project") {
+      h.sh("checkout", "-q", "--orphan", "other");
+      h.sh("branch", "-q", "-f", "main", h.commit({ "a.txt": "another\n" }));
+    } else rmSync(h.dir, { recursive: true });
+    const next = then === "started again" ? library({}, root) : w;
+    if (next !== w) {
+      await next.lib.clean();
+      expect(await readOf(next, source(r))).toBe("preparing");
+      await next.lib.settled();
+    }
+    // At once, and after each look that publishes nothing.
+    for (let i = 0; i < 2; i++) {
+      expect(await readOf(next, source(r))).toMatchObject({ commit: before });
+      expect(await holds(next, source(r), blob)).toBe(false);
+      await next.look(r);
+    }
+    expect(archives(next)).toHaveLength(1);
+  });
+
+  it("goes on reading the version ready while the next is made in the same archive", async () => {
+    const h = host();
+    const root = join(base, `root-during-${++made}`);
+    const real = createGit({ root, protocol: "file" });
+    const r = repo(1, h);
+    let during: unknown = null;
+    let asks = false;
+    const w: ReturnType<typeof library> = library({
+      git: {
+        ...real,
+        // The archive is at the next commit already, which isn't published yet.
+        take: async (...args) => {
+          if (asks) during = await readOf(w, source(r));
+          return real.take(...args);
+        },
+      },
+    }, root);
+    await w.look(r);
+    const before = archives(w);
+    asks = true;
+    const next = h.commit({ "a.txt": "two\n" });
+    await w.look(r);
+    expect(during).toMatchObject({ commit: h.first, text: "one\n" });
+    asks = false;
+    expect(await readOf(w, source(r))).toMatchObject({ commit: next });
+    expect(archives(w)).toEqual(before);
+  });
+
+  it("holds nothing its rules leave out at any step of a long life: rules changed, branches written again, copies cut off, a stop", async () => {
+    const h = host();
+    const root = join(base, `root-life-${++made}`);
+    const real = createGit({ root, protocol: "file" });
+    let cut = false;
+    const git1 = {
+      ...real,
+      take: async (...args: Parameters<typeof real.take>) => {
+        const now = cut;
+        cut = false;
+        if (now) throw new Error("cut off");
+        return real.take(...args);
+      },
+    };
+    let w = library({ git: git1 }, root);
+    /** Where on the disk the content is, every object of every archive looked at, reachable or not, and every file; the history only fetched from has it all. */
+    const where = async () => {
+      await w.lib.settled();
+      const inArchives = archives(w).filter((name) => git(join(w.folder(), "archive", name), "--no-replace-objects", "cat-file", "--batch-all-objects", "--batch").includes("SECRET"));
+      const left = readdirSync(w.folder(), { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && !e.parentPath.includes("repo.git"));
+      expect([...left.map((e) => e.name), ...readdirSync(w.code)].filter((n) => /^(tmp_|\.gone-|\.part-)|\.(lock|part|new)$/.test(n))).toEqual([]);
+      const inFiles = left.filter((e) => e.parentPath.includes(join(w.folder(), "files")) && readFileSync(join(e.parentPath, e.name), "utf8").includes("SECRET")).map((e) => e.name);
+      return { archives: inArchives, files: inFiles };
+    };
+    const NOWHERE = { archives: [], files: [] };
+    const r = repo(1, h, { deny: [".env"] });
+
+    // In a file that may be read: published, and read by someone who is still at it.
+    const pushed = h.commit({ "key.txt": SECRET });
+    await w.look(r);
+    const located = await w.lib.locate(source(r));
+    if (!located.ok) throw new Error(located.why);
+    const slow = gate();
+    const reading = w.lib.reads(source(r), located.at, async () => {
+      slow.reached();
+      await slow.opened;
+    });
+    await slow.arrived;
+    const [open] = archives(w);
+    expect(await where()).toEqual({ archives: [open], files: ["key.txt"] });
+
+    // Written again, the same rules: only in a file left out. The version before keeps its own.
+    h.sh("reset", "-q", "--hard", h.first);
+    h.commit({ ".env": SECRET });
+    await w.look(r);
+    expect(await where()).toEqual({ archives: [open], files: ["key.txt"] });
+    h.commit({ "b.txt": "b\n" });
+    await w.look(r);
+    expect(await where()).toEqual({ archives: [open], files: ["key.txt"] });
+
+    // In a file that may be read again, in a copy that fails; gone from the branch before the next look.
+    const ready = h.sh("rev-parse", "HEAD");
+    h.commit({ "again.txt": SECRET });
+    cut = true;
+    await w.look(r);
+    h.sh("reset", "-q", "--hard", ready);
+    await w.look(r);
+    expect(await readOf(w, source(r))).toMatchObject({ commit: ready });
+    expect(await where()).toEqual({ archives: [open], files: ["key.txt"] });
+
+    // Another project at the address: nothing of it is taken.
+    h.sh("checkout", "-q", "--orphan", "other");
+    h.commit({ "c.txt": SECRET });
+    h.sh("branch", "-q", "-f", "main");
+    expect(await w.look(r)).toMatchObject([{ error: "otherHistory", ready: { commit: ready } }]);
+    h.sh("checkout", "-q", "-f", "-B", "main", ready);
+    await w.look(r);
+
+    // The rules leave that file out too: only whoever began before them still holds what they read.
+    const now = { ...r, deny: [".env", "key.txt"] };
+    await w.look(now);
+    expect(await readOf(w, source(now, { pinnedCommit: pushed }))).toBe("preparing");
+    expect((await where()).archives).toEqual([open]);
+    expect(await readOf(w, source(now, { pinnedCommit: pushed }))).toMatchObject({ commit: pushed });
+    slow.open();
+    await reading;
+    w.clock.now += 3_600_000;
+    await w.look(now);
+    expect(await where()).toEqual(NOWHERE);
+
+    // Started again: a request still on its way by the rules of before brings nothing back.
+    const { clock } = w;
+    w = library({ git: git1, now: () => clock.now }, root);
+    await w.lib.clean();
+    expect(await readOf(w, source(r, { pinnedCommit: pushed }))).toBe("preparing");
+    expect(await where()).toEqual(NOWHERE);
+    expect(await readOf(w, source(now))).toMatchObject({ commit: ready });
+
+    // The branch goes on, and a day passes.
+    const last = h.commit({ "b.txt": "more\n" });
+    clock.now += KEEP_MS + 1;
+    await w.look(now);
+    expect(await readOf(w, source(now))).toMatchObject({ commit: last });
+    expect(await readOf(w, source(now, { pinnedCommit: pushed }))).toBe("commitGone");
+    expect(await where()).toEqual(NOWHERE);
+    expect(archives(w)).toHaveLength(1);
   });
 
   it("drops the history of a version left behind to make room, and makes it again for whoever still reads it", async () => {
