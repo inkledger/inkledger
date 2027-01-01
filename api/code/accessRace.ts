@@ -1,6 +1,8 @@
 // Two administrators, or two nodes, at the same moment, on a real Postgres (docs/work/reference-code.md):
 // what PGlite, one connection, can't show. Each pair starts from the same state: one wins and the other
 // is told, readers chosen for an address never outlive it, a day's reading is one row and one event.
+// Then access taken away, again and again and each way there is, while it is read: a check begun after it
+// was taken away never passes, one while it is there always does, and no check adds up two moments.
 //   pnpm test:db && pnpm exec tsx api/code/accessRace.ts [--rounds 25]
 // Only the test database (inkledger-test-db, 127.0.0.1:54331): it makes a database of its own there and drops it.
 import { spawnSync } from "node:child_process";
@@ -94,9 +96,127 @@ async function prove(): Promise<void> {
     const [n] = await q<{ rows: number; events: number }>("SELECT (SELECT count(*) FROM code_reads WHERE repository_id IN (?, ?))::int AS rows, (SELECT count(*) FROM audit_events WHERE action = 'code.read' AND target_id IN (?, ?))::int AS events", r.id, moved.id, String(r.id), String(moved.id));
     same("three readings of two repositories on one day", n, { rows: 2, events: 2 });
   }
+  await proveTaken();
   const chain = await verifyAudit();
   same("the audit chain", chain.ok, true);
   await closeDb();
+}
+
+/** Access taken away and given back while parts of an answer are asked for. */
+async function proveTaken(): Promise<void> {
+  const { q } = await import("../queries/connection");
+  const { openFor, setReadsRepositories } = await import("./access");
+  const { moreCodeAs } = await import("./reading");
+  const { readingFor } = await import("./read");
+  const { useRunnerForTests: standInRunner } = await import("./runner/client");
+  const { RUNNER_PROTOCOL } = await import("./runner/protocol");
+  const store = await import("./repos/store");
+  const { generateDeployKey } = await import("./repos/sshKey");
+  const { parseSshAddress } = await import("./repos/sshAddress");
+  const { sourceKeyOf } = await import("./tools");
+  const one = async (text: string, ...params: unknown[]) => (await q<{ id: number }>(`${text} RETURNING id`, ...params))[0].id;
+
+  const person = (name: string, source = "local", scim = 0) => one("INSERT INTO users (username, display_name, role, auth_source, scim_managed, created_at) VALUES (?, ?, 'member', ?, ?, 1)", name, name, source, scim);
+  const team = await one("INSERT INTO teams (name, created_at) VALUES ('Readers', 1)");
+  const join = (who: number) => q("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, 'member')", team, who);
+  const repo = await store.createRepo({ name: "Taken", address: parseSshAddress("ssh://git@192.0.2.7:22/acme/taken.git"), branch: "main", key: generateDeployKey("k"), createdBy: await person("opener") });
+  await q("UPDATE ai_repositories SET readers_url = url, deny_globs = '[]' WHERE id = ?", repo.id);
+  const openTo = (to: { team?: number; role?: number }) => q("INSERT INTO code_repository_access (repository_id, team_id, role_id) VALUES (?, ?, ?)", repo.id, to.team ?? null, to.role ?? null);
+
+  // One moment: the reader leaves the team, then the repository is opened to it. Held between the two reads.
+  const late = await person("late");
+  await join(late);
+  const gate = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await gate.connect();
+  for (let i = 0; i < rounds; i++) {
+    await gate.query("BEGIN");
+    await gate.query("LOCK TABLE code_repository_access IN ACCESS EXCLUSIVE MODE");
+    const asked = openFor({ id: late }, new Date(), true);
+    for (let waits = 0; waits === 0; ) waits = Number((await gate.query<{ n: string }>("SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND relation = 'code_repository_access'::regclass")).rows[0].n);
+    await q("DELETE FROM team_members WHERE user_id = ?", late);
+    await gate.query("INSERT INTO code_repository_access (repository_id, team_id) VALUES ($1, $2)", [repo.id, team]);
+    await gate.query("COMMIT");
+    same("someone who was never in the team while it was open to it", (await asked).ok, false);
+    await join(late);
+    same("the same person back in the team it is open to", (await openFor({ id: late }, new Date(), true)).ok, true);
+    await q("DELETE FROM code_repository_access WHERE repository_id = ?", repo.id);
+  }
+  await gate.end();
+
+  await openTo({ team });
+  const role = await one("INSERT INTO roles (key, name, scope, permissions, system, created_at) VALUES ('reads-race', 'Reads', 'server', '[]', 0, 1)");
+  const provider = await one("INSERT INTO identity_providers (kind, name, created_at) VALUES ('oidc', 'Corp', 1)");
+  const company = async (name: string, scim: number) => {
+    const id = await person(name, scim ? "scim" : "sso", scim);
+    await join(id);
+    await q("INSERT INTO user_identities (provider_id, user_id, subject, last_login_at, created_at) VALUES (?, ?, ?, ?, 1)", provider, id, name, Date.now());
+    return id;
+  };
+  const inTeam = async (name: string) => {
+    const id = await person(name);
+    await join(id);
+    return id;
+  };
+  await q("INSERT INTO scim_tokens (provider_id, token_hash, created_at) VALUES (?, 'race', 1)", provider);
+  const ways: { what: string; who: number; take: () => Promise<unknown>; give: () => Promise<unknown> }[] = [];
+  const way = (what: string, who: number, take: () => Promise<unknown>, give: () => Promise<unknown>) => ways.push({ what, who, take, give });
+  const t = await inTeam("by-team");
+  way("the team left", t, () => q("DELETE FROM team_members WHERE user_id = ?", t), () => join(t));
+  const byRole = await person("by-role");
+  const assign = () => q("INSERT INTO role_assignments (user_id, role_id) VALUES (?, ?)", byRole, role);
+  await assign();
+  await openTo({ role });
+  way("the role taken", byRole, () => q("DELETE FROM role_assignments WHERE user_id = ?", byRole), assign);
+  way("the repository closed to the team", t, () => q("DELETE FROM code_repository_access WHERE repository_id = ? AND team_id = ?", repo.id, team), () => openTo({ team }));
+  const off = await inTeam("turned-off");
+  way("the account turned off", off, () => q("UPDATE users SET disabled_at = 1 WHERE id = ?", off), () => q("UPDATE users SET disabled_at = NULL WHERE id = ?", off));
+  way("their own choice", off, () => setReadsRepositories(off, false), () => setReadsRepositories(off, true));
+  const sso = await company("by-sso", 0);
+  way("the provider turned off", sso, () => q("UPDATE identity_providers SET disabled_at = 1 WHERE id = ?", provider), () => q("UPDATE identity_providers SET disabled_at = NULL WHERE id = ?", provider));
+  const scim = await company("by-scim", 1);
+  way("the provisioning token revoked", scim, () => q("UPDATE scim_tokens SET revoked_at = 1 WHERE provider_id = ?", provider), () => q("UPDATE scim_tokens SET revoked_at = NULL WHERE provider_id = ?", provider));
+  way("what is never read changed", t, () => q("UPDATE ai_repositories SET deny_globs = '[\"docs/**\"]' WHERE id = ?", repo.id), () => q("UPDATE ai_repositories SET deny_globs = '[]' WHERE id = ?", repo.id));
+
+  const before = await openFor({ id: t }, new Date(), true);
+  if (!before.ok) throw new Error(`not open to begin with: ${before.code}`);
+  const [{ rulesId }] = before.sources;
+  const source = { key: sourceKeyOf(repo), branch: "main", readCommit: "c".repeat(40), committedAt: new Date(1).toISOString(), latestCommit: "c".repeat(40), rulesId };
+  const part = async () => ({ status: "done" as const, text: "a part", part: 2, parts: 3, ticket: "x", stamp: "s", sources: [source], skipped: [], error: false });
+  const runner = { health: async () => ({ ok: true as const, protocol: RUNNER_PROTOCOL }), read: part, more: part, leave: async () => undefined };
+  standInRunner(runner as unknown as Parameters<typeof standInRunner>[0]);
+  const passed = { given: 0, refused: 0 };
+  for (const { what, who, take, give } of ways) {
+    // Even: open. Odd: taken away. Null: being changed, so either answer is right.
+    let now: number | null = 0;
+    let over = false;
+    const ask = async () => {
+      const began = now;
+      const reply = await moreCodeAs(readingFor({ id: who }, runner), { ticket: "x", part: 2 });
+      if (began === null || began !== now) return;
+      const open = began % 2 === 0;
+      if ((reply.status === "done") !== open) throw new Error(`${what}: ${open ? "refused while open" : "given after it was taken away"}: ${JSON.stringify(reply)}`);
+      passed[open ? "given" : "refused"]++;
+    };
+    const reader = async () => {
+      while (!over) await ask();
+    };
+    const change = async () => {
+      try {
+        for (let i = 1; i <= rounds * 2; i++) {
+          now = null;
+          await (i % 2 ? take() : give());
+          now = i;
+          // One of our own, whole within it, whatever the others meet.
+          await ask();
+        }
+      } finally {
+        over = true;
+      }
+    };
+    await Promise.all([change(), ...Array.from({ length: 6 }, reader)]);
+  }
+  standInRunner(null);
+  console.log(`accessRace: ${ways.length} ways of taking access away: ${passed.given} parts given, ${passed.refused} refused`);
 }
 
 /** The database made, the proof in a process of its own (its connections go with it), the database dropped. */

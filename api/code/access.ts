@@ -6,7 +6,7 @@
 import { and, asc, eq, inArray, isNotNull, isNull, max, ne, or } from "drizzle-orm";
 import { aiRepositories, aiUserSettings, codeRepositoryAccess, identityProviders, roles, scimTokens, teams, userIdentities, users, type AiRepository, type User } from "@db/schema";
 import type { AccessSeen, CodeRefusal, CopiesRunner, CopiesStatus, RepoReaders } from "@contracts/code";
-import { breakGlassOwner, codeOpenersOf, codeOpenersOfAll, reposOpenedBy, userById } from "../queries/accounts";
+import { breakGlassOwner, codeOpenersOf, codeOpenersOfAll, reposOpenedBy, userById, type Reader } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { newAccountsGet } from "../sso/accounts";
 import { ssoEnforced } from "../sso/store";
@@ -30,8 +30,8 @@ const SIGN_IN_WARN_MS = 2 * 86_400_000;
  * sign-in: linked to a provider that is on, which has a token in use when SCIM keeps the account. The one
  * condition for reading and for the count of readers; how old a sign-in may be is asked in signInOf alone.
  */
-async function companySignIns(userId?: number): Promise<Map<number, Date | null>> {
-  const rows = await getDb()
+async function companySignIns(userId?: number, db: Reader = getDb()): Promise<Map<number, Date | null>> {
+  const rows = await db
     .select({ id: users.id, at: max(userIdentities.lastLoginAt) })
     .from(users)
     .innerJoin(userIdentities, eq(userIdentities.userId, users.id))
@@ -49,9 +49,9 @@ type SignInOver = Extract<CodeRefusal, "signInAgain" | "provisioningOff">;
  * Until when a person's company sign-in lets them read: null when nothing has to be renewed (an account
  * of this server's, or one its provider still keeps through SCIM), and why when it doesn't any more.
  */
-async function signInOf(user: User, now: Date): Promise<Date | SignInOver | null> {
+async function signInOf(user: User, now: Date, db: Reader): Promise<Date | SignInOver | null> {
   if (user.authSource === "local") return null;
-  const mine = await companySignIns(user.id);
+  const mine = await companySignIns(user.id, db);
   if (user.scimManaged === 1) return mine.has(user.id) ? null : "provisioningOff";
   const last = mine.get(user.id);
   return last && now.getTime() - last.getTime() <= SIGN_IN_MS ? new Date(last.getTime() + SIGN_IN_MS) : "signInAgain";
@@ -67,17 +67,21 @@ export type Standing = {
   repos: { row: AiRepository; folder: string; deny: string[] }[];
 };
 
-/** Null: the account is gone or turned off. */
-export async function standingOf(userId: number, now = new Date()): Promise<Standing | null> {
-  const user = await userById(userId);
+/**
+ * Null: the account is gone or turned off. Read as it all was at one moment: a team left and a repository
+ * opened to it just after would else add up to a reading nobody ever gave. Never within a transaction.
+ */
+export const standingOf = (userId: number, now = new Date()): Promise<Standing | null> =>
+  getDb().transaction((tx) => standingIn(tx, userId, now), { isolationLevel: "repeatable read", accessMode: "read only" });
+
+async function standingIn(db: Reader, userId: number, now: Date): Promise<Standing | null> {
+  const user = await userById(userId, db);
   if (!user || user.disabledAt) return null;
-  const db = getDb();
-  const [on, until, ids, names] = await Promise.all([
-    readsRepositories(userId),
-    signInOf(user, now),
-    codeOpenersOf(user).then((o) => reposOpenedBy(o)),
-    db.select({ id: aiRepositories.id, name: aiRepositories.name }).from(aiRepositories).orderBy(asc(aiRepositories.id)),
-  ]);
+  // One after the other: a transaction is one connection.
+  const on = await readsRepositories(userId, db);
+  const until = await signInOf(user, now, db);
+  const ids = await reposOpenedBy(await codeOpenersOf(user, db), db);
+  const names = await db.select({ id: aiRepositories.id, name: aiRepositories.name }).from(aiRepositories).orderBy(asc(aiRepositories.id));
   const rows = ids.length ? await db.select().from(aiRepositories).where(inArray(aiRepositories.id, ids)).orderBy(asc(aiRepositories.name), asc(aiRepositories.id)) : [];
   const folders = foldersFor(names);
   const repos = rows.flatMap((row) => {
@@ -124,8 +128,8 @@ export async function openFor(user: Pick<User, "id">, now = new Date(), held = f
 }
 
 /** Whether a person's agents read the server's copies (on unless they turned it off). */
-export async function readsRepositories(userId: number): Promise<boolean> {
-  const [row] = await getDb().select({ on: aiUserSettings.readRepositories }).from(aiUserSettings).where(eq(aiUserSettings.userId, userId)).limit(1);
+export async function readsRepositories(userId: number, db: Reader = getDb()): Promise<boolean> {
+  const [row] = await db.select({ on: aiUserSettings.readRepositories }).from(aiUserSettings).where(eq(aiUserSettings.userId, userId)).limit(1);
   return row?.on ?? true;
 }
 

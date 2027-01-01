@@ -318,8 +318,8 @@ export async function userByUsername(username: string): Promise<User | undefined
   return row;
 }
 
-export async function userById(id: number): Promise<User | undefined> {
-  const [row] = await getDb().select().from(users).where(eq(users.id, id)).limit(1);
+export async function userById(id: number, db: Reader = getDb()): Promise<User | undefined> {
+  const [row] = await db.select().from(users).where(eq(users.id, id)).limit(1);
   return row;
 }
 
