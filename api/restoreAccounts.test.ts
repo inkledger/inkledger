@@ -77,7 +77,7 @@ describe("what goes into psql", () => {
   it("a provider is on only if it is now, by number alone; none makes accounts by itself, but after an update's rollback", () => {
     const provider = (id: number, on = true) => ({ id, createdAt: id * 10, name: `P${id}`, on });
     const after = accountsAfter([someone(1)], [{ ...someone(1), providers: [provider(1), provider(2, false)] }]);
-    expect(afterSql(after)).toMatch(/identity_providers SET disabled_at = .* AND \(id, created_at\) NOT IN \(\(1, 10\)\);/);
+    expect(afterSql(after)).toMatch(/identity_providers SET disabled_at = .*, enforced = 0 WHERE .* AND \(id, created_at\) NOT IN \(\(1, 10\)\);/);
     expect(afterSql(after)).toContain("SET jit_enabled = 0");
     expect(accountsSaid(after)).toContain("kept off: P2");
     expect(afterSql({ ...after, makesAccounts: true })).not.toContain("jit_enabled");

@@ -214,6 +214,19 @@ test("restoring a backup says who stays off; on a server it wasn't made on, it a
     await restored(dialog);
     assert.equal(turnedOff(), "2");
 
+    // Asked only of who came after the data here: an owner is on already, so nobody has to be let in. A provider off stays off.
+    await db.q("INSERT INTO identity_providers (kind, name, disabled_at, created_at) VALUES ('oidc', 'Head office directory', 5, 1)");
+    writeFileSync(held, readFileSync(held, "utf8") + ["99", "elio", "member", "\\N", "\\N", "90"].join("\t") + "\n");
+    dialog = await open();
+    await dialog.getByRole("group", { name: "Who gets back in?" }).waitFor();
+    assert.deepEqual(await dialog.getByRole("checkbox").evaluateAll(all => all.map(c => c.closest("label").textContent)), ["elio"]);
+    await dialog.getByText("Single sign-on providers that stay off, as now: Head office directory.").waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Restore" }).isEnabled(), true, "nobody has to be chosen");
+    await dialogInEveryLook(page, dialog, process.env.RESTORE_SHOT && process.env.RESTORE_SHOT + "-newer");
+    await restored(dialog);
+    assert.equal(turnedOff(), "2, 99");
+    holds(0);
+
     // A copy off-site: downloaded first, then the same is said of it before anything changes.
     rmSync(join(dir, "psql.sql"));
     const offsite = page.locator("#backup-offsite");

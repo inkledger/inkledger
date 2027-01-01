@@ -95,14 +95,14 @@ const SIGN_ON = (sql) => `DO $$ BEGIN IF to_regclass('public.identity_providers'
 /** No provider makes accounts by itself until an owner turns that on again. */
 export const NO_NEW_ACCOUNTS = SIGN_ON("UPDATE public.identity_providers SET jit_enabled = 0;");
 
-/** All of it as SQL, for the restore's own transaction: the accounts, the providers off or removed since, and no account made by itself. */
+/** All of it as SQL, for the restore's own transaction: the accounts, the providers off or removed since (off, none stays enforced: api/routers/sso.ts), and no account made by itself. */
 export function afterSql(after) {
   const on = after.providers?.filter((p) => p.on).map((p) => [p.id, p.createdAt]);
   if (on && !on.flat().every(Number.isSafeInteger)) throw new Error("a provider without an id");
   const still = on?.length ? ` AND (id, created_at) NOT IN (${on.map((p) => `(${p.join(", ")})`).join(", ")})` : "";
   return (
     turnOffSql(after.off) +
-    (on ? SIGN_ON(`UPDATE public.identity_providers SET disabled_at = (extract(epoch from now()) * 1000)::bigint WHERE disabled_at IS NULL${still};`) : "") +
+    (on ? SIGN_ON(`UPDATE public.identity_providers SET disabled_at = (extract(epoch from now()) * 1000)::bigint, enforced = 0 WHERE disabled_at IS NULL${still};`) : "") +
     (after.makesAccounts ? "" : NO_NEW_ACCOUNTS)
   );
 }
@@ -145,7 +145,7 @@ export function accountsSaid(after) {
     ...(after.oldPassword.length ? [`! Their password is the dump's again, not the one set since: ${names(after.oldPassword)}. Reset it if it was changed because someone knew it (Settings › Users)`] : []),
     ...(after.ownerAgain.length ? [`! Owner again, as in the dump, and no longer were: ${names(after.ownerAgain)}. Change what they may do (Settings › Users)`] : []),
     ...(shut.length && !after.makesAccounts ? [`! Single sign-on providers kept off: ${shut.join(", ")}`] : []),
-    ...(after.makesAccounts ? [] : ["! Single sign-on makes no account by itself now, where it did: turn that on again once you have looked at who is off (Settings › Single sign-on)"]),
+    ...(after.makesAccounts ? [] : ["! Single sign-on makes no account by itself now, where it did: turn that on again once you have looked at who is off. Whether it is enforced is the dump's: check it (Settings › Single sign-on)"]),
   ];
   return lines.length ? lines.join("\n") : null;
 }

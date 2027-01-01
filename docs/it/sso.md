@@ -49,7 +49,7 @@ Settings shows them per provider, with copy buttons.
 - **At first sign-in (JIT, optional):** an unknown person gets an account with no password, its access from the group map; when no group matches, the default role. The default access never includes the owner role, an owner-only permission or a role holding one. Only a group mapped explicitly to the owner role makes an owner.
 - **Access is re-evaluated at every sign-in** for accounts made by single sign-on. Team membership follows the teams named in the map (leads set by an admin stay). A team the map and the default access no longer name is left at once by the provider's accounts, placed there by hand or not (nothing tells the two apart, and a team may open code); removing the provider does the same. The last owner (or last break-glass owner while enforcing) keeps the owner role.
 - **Reading code** (Settings → Repositories) needs a sign-in through the provider in the last 7 days, for the accounts SCIM doesn't manage: someone who left the company stops reading within a week. Issues and time are not affected. Accounts SCIM manages read code while their provider is on and has a token in use.
-- **Without JIT,** only accounts provisioned by SCIM or linked before can sign in.
+- **Without JIT,** only accounts provisioned by SCIM or linked before can sign in. Restoring a backup turns it off on every provider: an owner turns it on again once they have looked at who is on ([restore](runbook-restore.md)).
 - **SCIM-provisioned accounts** are linked by their `externalId` when SCIM sends one (set the provider's subject claim to the same value). One without an `externalId` is held under its SCIM `userName` and linked at its first sign-in through the same provider, by the username claim matching it, once: another provider can't claim it. Use a claim people can't change themselves (UPN, email managed by the directory).
 - Accounts of the provider get **no password** here: reset, invite links and activation are refused for them.
 
@@ -96,6 +96,6 @@ Enforcing a provider means password sign-in is refused for everyone except **bre
 | "isn't set up completely" | `PUBLIC_URL`, the issuer, the SAML certificate and sign-in URL |
 | "took too long or was already used" | The sign-in took over 10 minutes, the back button, or a second tab |
 | "couldn't be verified" | Clock skew, the client ID (audience), the SP entity ID at the provider, the certificate after a rollover |
-| "isn't set up on this server yet" | JIT is off and the person has no provisioned or linked account |
+| "isn't set up on this server yet" | JIT is off (a restored backup turns it off) and the person has no provisioned or linked account |
 
 The server log has the detail of each failure (`[sso] <provider>: …`).

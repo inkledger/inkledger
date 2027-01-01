@@ -1420,7 +1420,7 @@ export const settings: Shape<typeof en> = {
     download: "Scarica",
     downloadLabel: "Scarica {name}",
     restoreTitle: "Ripristinare questo backup?",
-    restoreBody: "Tutti i dati di inkledger (anche della dev) tornano com'erano allora, e tutti escono dall'account su ogni dispositivo: restano solo questa sessione e questo dispositivo, se il tuo account è nel backup. Tornano indietro anche account e password, ma chi è stato disattivato o cancellato dopo resta disattivato. Gli agenti di programmazione, l'add-in di Outlook e il provisioning SCIM si fermano finché non ricevono una chiave o un token nuovi. L'accesso unico non crea più account da solo finché un proprietario non lo riaccende. Prima salvo una copia dei dati di adesso, così puoi tornare indietro.",
+    restoreBody: "Tutti i dati di inkledger (anche della dev) tornano com'erano allora, e tutti escono dall'account su ogni dispositivo: restano solo questa sessione e questo dispositivo, se il tuo account è nel backup. Tornano indietro anche account e password, ma chi è stato disattivato o cancellato dopo resta disattivato. Gli agenti di programmazione, l'add-in di Outlook e il provisioning SCIM si fermano finché non ricevono una chiave o un token nuovi. L'accesso unico torna obbligatorio o no com'era allora, e non crea più account da solo finché un proprietario non lo riattiva. Prima salvo una copia dei dati di adesso, così puoi tornare indietro.",
     offsite: {
       title: "Copia fuori sede",
       description: "Ogni backup, con la cartella dei dati (chiave dell'istanza, moduli, download), copiato anche lontano da questo server.",

@@ -58,10 +58,10 @@ function restore(dump: string, ...more: string[]): number | null {
   return r.status;
 }
 /** A dump loaded by hand, with the two commands docs/it/runbook-restore.md gives ("Without the app"). */
-function byHand(dump: string, container: string, keepOff: string): number | null {
+function byHand(dump: string, container: string, keepOff: string, providersOff = ""): number | null {
   const bash = (line: string) => spawnSync("bash", ["-c", line, "bash", container, dump, keepOff], { cwd: ROOT, encoding: "utf8" });
   const loaded = bash('docker exec -i "$1" pg_restore -U inkledger -d inkledger --no-owner --exit-on-error < "$2"');
-  return loaded.status || bash('set -o pipefail; node scripts/end-access.mjs --keep-off "$3" | docker exec -i "$1" psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger').status;
+  return loaded.status || bash('set -o pipefail; node scripts/end-access.mjs --keep-off "$3" | docker exec -i "$1" psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger').status || (providersOff ? bash(`docker exec "$1" psql -v ON_ERROR_STOP=1 -U inkledger -d inkledger -c "UPDATE identity_providers SET disabled_at = extract(epoch from now()) * 1000, enforced = 0 WHERE id IN (${providersOff})"`).status : 0);
 }
 
 async function prove(): Promise<void> {
@@ -97,8 +97,7 @@ async function prove(): Promise<void> {
     await q("INSERT INTO zz_large VALUES (?)", randomBytes(1_500_000).toString("hex"));
     const later = Date.now() + 86_400_000;
     const [{ id: idp }] = await q<{ id: number }>("INSERT INTO identity_providers (kind, name, jit_enabled, created_at) VALUES ('oidc', 'Corp', 1, 1) RETURNING id");
-    await q("INSERT INTO identity_providers (kind, name, jit_enabled, created_at) VALUES ('oidc', 'Left', 1, 2), ('oidc', 'Removed', 1, 3)");
-    const scim = "ikl_scim_restore-proof-0123456789abcdef";
+    await q("INSERT INTO identity_providers (kind, name, jit_enabled, created_at) VALUES ('oidc', 'Left', 1, 2), ('oidc', 'Removed', 1, 3)");    const scim = "ikl_scim_restore-proof-0123456789abcdef";
     const key = newAgentKey();
     const invite = (await createInvite(invited.id, owner.id)).token;
     await q("INSERT INTO invites (id, user_id, expires_at, used_at, created_at) VALUES ('used', ?, ?, 5, 1)", ann.id, later);
@@ -121,6 +120,7 @@ async function prove(): Promise<void> {
     });
     const every = (yes: boolean) => ({ session: yes, device: yes, outlook: yes, agent: yes, scim: yes, invite: yes, link: yes });
     same("before the dump everything opens", await opens(), every(true));
+    await q("UPDATE identity_providers SET enforced = 1 WHERE name = 'Left'");
     const dump = join(dir, "before.dump");
     if (!dumpTo(dump, container)) throw new Error("no dump");
 
@@ -132,7 +132,7 @@ async function prove(): Promise<void> {
     await q("UPDATE identity_providers SET disabled_at = 7 WHERE name = 'Left'");
     await q("DELETE FROM identity_providers WHERE name = 'Removed'");
     /** The single sign-on providers that are on, and those that make accounts by themselves. */
-    const providers = async () => Promise.all(["disabled_at IS NULL", "jit_enabled = 1"].map(async (w) => (await q<{ name: string }>(`SELECT name FROM identity_providers WHERE ${w} ORDER BY name`)).map((p) => p.name)));
+    const providers = async () => Promise.all(["disabled_at IS NULL", "jit_enabled = 1", "enforced = 1"].map(async (w) => (await q<{ name: string }>(`SELECT name FROM identity_providers WHERE ${w} ORDER BY name`)).map((p) => p.name)));
     /** Who can sign in, by the names the database has. */
     const on = async () => (await q<{ username: string }>("SELECT username FROM users WHERE disabled_at IS NULL AND username <> 'large' ORDER BY username")).map((u) => u.username);
     const left = ["ann", "demoted", "the-owner"];
@@ -157,20 +157,20 @@ async function prove(): Promise<void> {
     same("and it names them, whose password is the old one, and who is an owner again", said.split("\n").filter((l) => l.startsWith("!") && !l.includes("ingle sign-on")).map((l) => l.split(": ")[1]?.split(".")[0]), ["invited, gone, then-name, erased", "ann", "demoted"]);
     same("restored: a key revoked before the dump keeps its date, a used invite stays", [await q("SELECT revoked_at FROM agent_keys WHERE key_hash = 'old'"), await q("SELECT id FROM invites")], [[{ revoked_at: 5 }], [{ id: "used" }]]);
 
-    same("restored: a provider off or removed since is off, and none makes accounts by itself", [await providers(), said.includes("providers kept off: Left"), said.includes("makes no account by itself")], [[["Corp"], []], true, true]);
+    same("restored: a provider off or removed since is off, none makes accounts by itself, and one off is not enforced", [await providers(), said.includes("providers kept off: Left"), said.includes("makes no account by itself")], [[["Corp"], [], []], true, true]);
 
     // The same dump by hand, as the runbook says it.
     const emptied = () =>
       recreateDatabase((cmd, args) => {
         if (spawnSync(cmd, args, { stdio: "ignore" }).status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed`);
       }, (sql) => ["exec", container, "psql", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "postgres", "-c", sql]);
-    same("by hand: both commands end well", await stopped(() => (emptied(), byHand(dump, container, "invited,gone,then-name,erased"))), 0);
+    same("by hand: both commands end well", await stopped(() => (emptied(), byHand(dump, container, "invited,gone,then-name,erased", `${idp + 1}, ${idp + 2}`))), 0);
     same("by hand: nothing the dump held opens", await opens(), every(false));
     same("by hand: whoever was named is off", await on(), left);
-    same("by hand: no provider makes accounts by itself", (await providers())[1], []);
+    same("by hand: a provider off or removed since is off, none makes accounts by itself, and one off is not enforced", await providers(), [["Corp"], [], []]);
     for (const [what, names] of [["nobody named", ""], ["a name there isn't", "nobody-here"], ["every owner named", "the-owner,demoted"]])
-      same(`by hand, ${what}: refused, and nothing of it is done`, await stopped(() => (emptied(), byHand(dump, container, names) !== 0)).then(async (failed) => [failed, (await opens()).session, (await on()).includes("gone")]), [true, true, true]);
-    same("by hand, nobody was turned off: said, and done", [await stopped(() => (emptied(), byHand(dump, container, "none"))), (await opens()).session, (await on()).includes("gone")], [0, false, true]);
+      same(`by hand, ${what}: refused, and nothing of it is done`, await stopped(() => (emptied(), byHand(dump, container, names) !== 0)).then(async (failed) => [failed, (await opens()).device, (await on()).includes("gone")]), [true, true, true]);
+    same("by hand, nobody was turned off: said, and done", [await stopped(() => (emptied(), byHand(dump, container, "none"))), (await opens()).device, (await on()).includes("gone")], [0, false, true]);
 
     // A database that can't say who was turned off since: nothing is touched until someone does.
     const files = () => readdirSync(join(dir, "backups")).filter((f) => f.endsWith(".dump")).length;
@@ -210,7 +210,7 @@ async function prove(): Promise<void> {
     same("the app says before what it will do", await restorePreview(NAME), { ...expected, ask: null, owner: true });
     same("the app's restore does it", (await restoreBackup(NAME)).accounts, expected);
     same("the app's restore: nothing the dump held opens, whoever was off is off", [await opens(), await on()], [every(false), left]);
-    same("the app's restore: a provider off since is off, and none makes accounts by itself", await providers(), [["Corp", "Removed"], []]);
+    same("the app's restore: a provider off since is off, none makes accounts by itself, and one off is not enforced", await providers(), [["Corp", "Removed"], [], []]);
     await q("UPDATE users SET created_at = created_at + 1");
     same("the app, on another server's data: refused", await restoreBackup(NAME).then(() => "done", (e: Error & { kind?: string }) => e.kind), "accounts");
     same("the app, told who stays off", [(await restoreBackup(NAME, { stayOff: [gone.id, invited.id] })).accounts.keptOff, await on()], [["invited", "gone"], ["ann", "demoted", "erased", "the-owner", "then-name"]]);
@@ -240,7 +240,7 @@ async function prove(): Promise<void> {
       emptied();
       restoreDump(update, container, { endAccess, after });
     };
-    await q("UPDATE identity_providers SET jit_enabled = 1 WHERE name = 'Corp'");
+    await q("UPDATE identity_providers SET enforced = 0, jit_enabled = CASE name WHEN 'Corp' THEN 1 ELSE 0 END");
     const fresh = newAgentKey();
     await q("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (?, ?, 'fresh', 1)", ann.id, agentKeyHash(fresh));
     await q("INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES ('kept', ?, ?, 1)", owner.id, later);

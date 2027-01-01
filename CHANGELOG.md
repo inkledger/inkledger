@@ -2,7 +2,7 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
-## 0.3.9 — 2027-01-01
+## 0.3.9 — 2027-01-02
 
 Who may give what, held to one rule everywhere: in Settings, in a sign-on provider's groups, and through SCIM. And what
 was ended stays ended: after a restore, where whoever was turned off since stays off, and when an account is turned on again.

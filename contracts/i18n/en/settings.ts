@@ -1420,7 +1420,7 @@ export const settings = {
     download: "Download",
     downloadLabel: "Download {name}",
     restoreTitle: "Restore this backup?",
-    restoreBody: "All inkledger data (dev too) goes back to how it was then, and everyone is signed out on every device: only this session and this device stay, if your account is in the backup. Accounts and passwords go back too, but anyone turned off or deleted since stays off. Coding agents, the Outlook add-in and SCIM provisioning stop until they get a new key or token. Single sign-on makes no new account by itself until an owner turns that on again. I first save a copy of the current data, so you can go back.",
+    restoreBody: "All inkledger data (dev too) goes back to how it was then, and everyone is signed out on every device: only this session and this device stay, if your account is in the backup. Accounts and passwords go back too, but anyone turned off or deleted since stays off. Coding agents, the Outlook add-in and SCIM provisioning stop until they get a new key or token. Single sign-on is enforced or not as it was then, and makes no new account by itself until an owner turns that on again. I first save a copy of the current data, so you can go back.",
     offsite: {
       title: "Off-site copy",
       description: "Each backup, with the data folder (instance key, modules, downloads), also copied away from this server.",
