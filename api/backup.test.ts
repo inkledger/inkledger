@@ -195,7 +195,7 @@ describe("backups on disk", () => {
     expect(fed.indexOf("DROP SCHEMA public CASCADE")).toBeLessThan(fed.indexOf("-- the dump's SQL"));
     // Before it commits: a backup from a newer build (migrations this one doesn't know) is refused.
     // In the same transaction: no session the backup held is ever valid.
-    expect(fed).toMatch(/-- end of dump\nDELETE FROM public\.remembered_devices;\nDELETE FROM public\.sessions;\nDO \$\$ [^\n]*DELETE FROM public\.mail_addin_keys;[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.agent_keys'\) IS NOT NULL THEN UPDATE public\.agent_keys SET revoked_at[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.scim_tokens'\) IS NOT NULL THEN UPDATE public\.scim_tokens SET revoked_at[^\n]*\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
+    expect(fed).toMatch(/-- end of dump\nDELETE FROM public\.remembered_devices;\nDELETE FROM public\.sessions;\nDO \$\$ [^\n]*DELETE FROM public\.mail_addin_keys;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.invites WHERE used_at IS NULL;[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.agent_keys'\) IS NOT NULL THEN UPDATE public\.agent_keys SET revoked_at[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.scim_tokens'\) IS NOT NULL THEN UPDATE public\.scim_tokens SET revoked_at[^\n]*\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
     // The oldest of `keep` files: the safety backup must not prune it away.
     expect(fs.existsSync(path.join(DIR, "inkledger-20200102-000000.dump"))).toBe(true);
     await expect(b.restoreBackup("../etc/passwd")).rejects.toThrow(/Invalid backup/);
@@ -316,8 +316,11 @@ describe("backups on disk", () => {
     await q("INSERT INTO agent_keys (user_id, key_hash, label, created_at, revoked_at) VALUES (?, 'agent-other', 'l', 1, NULL), (?, 'agent-mine', 'l', 1, NULL), (?, 'agent-old', 'l', 1, 5)", other.id, me.id, me.id);
     const [idp] = await q<{ id: number }>("INSERT INTO identity_providers (kind, name, issuer, created_at) VALUES ('oidc', 'Corp', 'https://idp.example', 1) RETURNING id");
     await q("INSERT INTO scim_tokens (provider_id, token_hash, label, created_by, created_at) VALUES (?, 'scim-live', 'l', ?, 1)", idp.id, me.id);
+    await q("INSERT INTO invites (id, user_id, expires_at, used_at, created_at) VALUES ('unused', ?, ?, NULL, 1), ('used', ?, ?, 5, 1)", other.id, later, other.id, later);
     fs.writeFileSync(path.join(DIR, "inkledger-20200102-000000.dump"), "x");
     await b.restoreBackup("inkledger-20200102-000000.dump", { keepSession: { id: "mine", userId: me.id, username: "restorer", deviceId: "my-dev" } });
+    // An invite link replaced or used since the backup opens nothing: whoever was invited gets a new one.
+    expect(await q("SELECT id FROM invites")).toEqual([{ id: "used" }]);
     // The Outlook add-in's keys too: a new one is made in Settings.
     expect(await q("SELECT id FROM mail_addin_keys")).toEqual([]);
     // Agent keys and SCIM tokens stay listed, every one revoked (one revoked before keeps its date).

@@ -1,6 +1,7 @@
-// Someone taken out of a team that reads a repository while a manager who doesn't read it saves the same
-// person, on a real Postgres with a connection each (PGlite has one: no proof of locks). The removal
-// holds, whichever of the two is first. Each case holds a row from a connection of its own, starts the
+// Access taken away while something else is under way, on a real Postgres with a connection each (PGlite
+// has one: no proof of locks): someone taken out of a team that reads a repository while a manager who
+// doesn't read it saves the same person, a password changed while the old one signs in, a team deleted
+// while it gets a lead. What was taken away stays so, whichever of the two is first. Each case holds a row from a connection of its own, starts the
 // writes one after the other, lets go once each waits (Postgres says so: log_lock_waits, sent to the
 // client) or is done, and reads who is left.
 //   pnpm test:db && pnpm exec tsx api/routers/memberRace.ts
@@ -22,6 +23,7 @@ for (const set of ["log_lock_waits = on", "client_min_messages = 'log'", "deadlo
 
 const { closeDb, getDb, initDb, q } = await import("../queries/connection");
 const { users } = await import("@db/schema");
+const { hashPassword } = await import("../lib/password");
 const { appRouter } = await import("../router");
 const { patchGroup, scimGroupById } = await import("../scim/resources");
 const { providerById } = await import("../sso/store");
@@ -115,6 +117,31 @@ async function prove(): Promise<void> {
   const last = await member();
   const both = await during(["SELECT 1 FROM users WHERE id = $1 FOR UPDATE", last], () => saves["users.setAccess"](last), () => boss.teams.removeMember({ teamId: team, userId: last }));
   same("the removal after users.setAccess", [both, await isIn(last)], [["done", "done"], false]);
+
+  // The old password checked, then its sign-in waits for the change: it opens nothing.
+  const visitor = () => appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user: null, sessionId: null });
+  const old = "the old password";
+  const passwordHash = await hashPassword(old);
+  const sessionsOf = async (id: number) => (await q("SELECT 1 FROM sessions WHERE user_id = ?", id)).length;
+  const signIn = (username: string | null) => () => visitor().auth.login({ username: username ?? "", password: old });
+  const changed = await account({ passwordHash });
+  const late = await during(["UPDATE users SET password_hash = 'another' WHERE id = $1", changed.id], signIn(changed.username));
+  same("a sign-in after the password changed", [late, await sessionsOf(changed.id)], [["UNAUTHORIZED"], 0]);
+  // The sign-in first, the reset waiting behind it: the session it opened ends with the others.
+  const reset = await account({ passwordHash });
+  const two = await during(["SELECT 1 FROM users WHERE id = $1 FOR UPDATE", reset.id], signIn(reset.username), () => boss.users.resetPassword({ id: reset.id }));
+  same("a reset behind a sign-in", [two[1], await sessionsOf(reset.id)], ["done", 0]);
+  const calm = await account({ passwordHash });
+  same("a sign-in alone", [await signIn(calm.username)().then(() => "done", String), await sessionsOf(calm.id)], ["done", 1]);
+
+  // A lead being put in, not yet committed: whoever only manages teams waits, then may not delete it.
+  const makeTeam = async (name: string) => (await q<{ id: number }>("INSERT INTO teams (name, created_at) VALUES (?, 1) RETURNING id", name))[0].id;
+  const isTeam = async (id: number) => (await q("SELECT 1 FROM teams WHERE id = ?", id)).length > 0;
+  const soonLed = await makeTeam("Soon led");
+  const gone = await during(["INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'lead')", soonLed, calm.id], () => teams.teams.remove({ id: soonLed }));
+  same("a team deleted while it gets a lead", [gone, await isTeam(soonLed)], [["FORBIDDEN"], true]);
+  const plain = await makeTeam("No lead");
+  same("a team without a lead deleted", [await teams.teams.remove({ id: plain }).then(() => "done", String), await isTeam(plain)], ["done", false]);
 }
 
 try {

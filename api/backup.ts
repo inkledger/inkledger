@@ -5,7 +5,7 @@ import { z } from "zod";
 import { env } from "./lib/env";
 import { getServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
-import { agentKeys, decisions, mailAddinKeys, rememberedDevices, scimTokens, sessions, settings, users } from "@db/schema";
+import { agentKeys, decisions, invites, mailAddinKeys, rememberedDevices, scimTokens, sessions, settings, users } from "@db/schema";
 import { resetServerHostsCache } from "./lib/serverHosts";
 import { getDb, migrateDb, migrationsFolder } from "./queries/connection";
 import { baselineWhen, readMigrations, type MigrationFile } from "./queries/migrationCompat";
@@ -211,12 +211,13 @@ export function newerBackupRefused(migrations: readonly MigrationFile[]): string
 
 /**
  * What a backup must not let in again: its sessions, remembered devices, Outlook add-in keys,
- * agent keys and SCIM tokens, whoever was signed out (or revoked one) since. Agent keys and tokens
+ * unused invite links, agent keys and SCIM tokens, whoever was signed out (or revoked one) since. Agent keys and tokens
  * stay listed, as revoked. An older backup may lack the tables that came with a later version.
  */
 const END_ACCESS =
   "DELETE FROM public.remembered_devices;\nDELETE FROM public.sessions;\n" +
   "DO $$ BEGIN IF to_regclass('public.mail_addin_keys') IS NOT NULL THEN DELETE FROM public.mail_addin_keys; END IF; END $$;\n" +
+  "DO $$ BEGIN IF to_regclass('public.invites') IS NOT NULL THEN DELETE FROM public.invites WHERE used_at IS NULL; END IF; END $$;\n" +
   ["agent_keys", "scim_tokens"]
     .map((table) => `DO $$ BEGIN IF to_regclass('public.${table}') IS NOT NULL THEN UPDATE public.${table} SET revoked_at = (extract(epoch from now()) * 1000)::bigint WHERE revoked_at IS NULL; END IF; END $$;\n`)
     .join("");
@@ -397,9 +398,9 @@ export async function restoreBackup(
 }
 
 /**
- * The sessions, remembered devices, keys and SCIM tokens the backup held would let in again
+ * The sessions, remembered devices, keys, SCIM tokens and unused invite links the backup held would let in again
  * whoever was signed out since (a reset, an account turned off, a key revoked): everyone signs in again
- * (makes a new key for Outlook, links their agent again; an owner makes new SCIM tokens), but whoever restored (only as themselves: an id may be someone else's in the backup).
+ * (makes a new key for Outlook, links their agent again; an owner makes new SCIM tokens, whoever invited someone sends a new link), but whoever restored (only as themselves: an id may be someone else's in the backup).
  */
 type Keep = { id: string; userId: number; username: string; deviceId?: string };
 
@@ -408,6 +409,7 @@ async function signOutAfterRestore(keep?: Keep, device?: { expiresAt: Date; last
   await db.delete(rememberedDevices);
   await db.delete(sessions);
   await db.delete(mailAddinKeys);
+  await db.delete(invites).where(isNull(invites.usedAt));
   await db.update(agentKeys).set({ revokedAt: new Date() }).where(isNull(agentKeys.revokedAt));
   await db.update(scimTokens).set({ revokedAt: new Date() }).where(isNull(scimTokens.revokedAt));
   // Share links signed before (revoked since the backup or not) stop: above any generation used,

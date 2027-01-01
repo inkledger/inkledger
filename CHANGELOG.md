@@ -14,8 +14,8 @@ Who may give what, held to one rule everywhere: in Settings, in a sign-on provid
 - SCIM tokens made by someone who isn't an owner: adding people to a team that has a lead, or moving the sign-in of
   an account with powers, now answers 403. Make a new token with an owner.
 - While single sign-on is enforced, the Outlook add-in's keys of password accounts stop, as agent keys do.
-- Restoring a backup now revokes every agent key and SCIM token in it: agents are linked again from the desktop app,
-  and an owner makes new SCIM tokens.
+- Restoring a backup now revokes every agent key and SCIM token in it, and its unused invite links stop: agents are
+  linked again from the desktop app, an owner makes new SCIM tokens, and whoever was invited gets a new link.
 
 ### Changed
 - Resetting a password also ends the Outlook add-in's key, from the command line too, where links shared so far end
