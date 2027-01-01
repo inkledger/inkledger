@@ -8,6 +8,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { CodeSkip } from "@contracts/code";
 import { ANSWER_FORMAT, callWithin, PART_CHARS, partOf, type CodeCall } from "../tools";
+import { words } from "./causes";
 import { CORES, MB, MEMORY_MB, placesOn } from "./machine";
 import { createQueue, type Lane, type Queue } from "./queue";
 import type { Found } from "./found";
@@ -285,7 +286,7 @@ export function createReadings(o: ReadingsOptions) {
         if (!req.every || mine.length === 1 || code === "cancelled" || code === "busy") throw e;
         if (code === "preparing" || code === "commitGone") return code;
         if (e instanceof ReadingStopped) return { text: code === "timedOut" ? "not read: it took too long, ask for less of it" : `not read: more than one answer may be (${e.message}), ask for less of it`, error: true };
-        console.warn(`[ai-runner] ${unit.source.key}: not read: ${e instanceof Error ? e.message : String(e)}`);
+        console.warn(`[ai-runner] ${unit.source.key}: not read: ${words(e)}`);
         return "failed";
       };
       let parts = 0;

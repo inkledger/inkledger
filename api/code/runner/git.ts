@@ -11,25 +11,25 @@ import { join, relative } from "node:path";
 import { ALWAYS_DENIED, denies, denyGlob, expandBraces } from "@contracts/codeTools";
 import { shellWord } from "@contracts/analyze";
 import { CORES, followed, givesWay, MB, MEMORY_MB, placesOn, startsWhole } from "./machine";
-import { hushed, overHttps, runWithSecret, withHttps, type Net, type RunError } from "./https";
+import { causeOf, withoutHost } from "./causes";
+import { overHttps, repeats, runWithSecret, withHttps, type Net, type RunError } from "./https";
 import type { Remote, RepoTestAnswer } from "./protocol";
 
 export type GitFailureCode = Exclude<RepoTestAnswer, { ok: true }>["code"] | "git";
 
 export class GitFailure extends Error {
   readonly code: GitFailureCode;
-  /** git's and ssh's own words, whole (the message keeps their start) */
-  readonly detail: string;
-  constructor(code: GitFailureCode, detail: string) {
-    super(`git: ${code}: ${detail.slice(0, 300)}`);
+  /** `why`: in our words (causes.ts); git's and ssh's own only when they come from a host reached over ssh, which is sent no secret */
+  constructor(code: GitFailureCode, why: string) {
+    super(`git: ${code}: ${why.slice(0, 300)}`);
     this.code = code;
-    this.detail = detail.slice(0, 16_000);
   }
 }
 
-/** What went wrong, from ssh's and git's own words (never shown: only the code leaves the runner). */
-export function failureOf(stderr: string): GitFailureCode {
-  if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No (ED25519|ECDSA|RSA) host key is known/i.test(stderr)) return "hostKey";
+/** What went wrong, from ssh's and git's own words (never shown: only the code leaves the runner). The host's are not read: it doesn't choose the code. */
+export function failureOf(said: string, over: "ssh" | "https" = "ssh"): GitFailureCode {
+  const stderr = withoutHost(said);
+  if (over === "ssh" && /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No (ED25519|ECDSA|RSA) host key is known/i.test(stderr)) return "hostKey";
   // Over https: what the host answered, or why it isn't trusted. Said before the rest, as git ends all of them alike.
   if (/The requested URL returned error: 3\d\d/i.test(stderr)) return "redirect";
   if (/SSL certificate (problem|OpenSSL verify result)|certificate verif|certificate has expired|no alternative certificate subject name|certificate subject name|SSL peer certificate|setting certificate/i.test(stderr)) return "certificate";
@@ -147,9 +147,12 @@ export function createGit(o: GitOptions) {
         if (!err) return resolve(stdout);
         if (signal?.aborted) return reject(signal.reason as Error);
         // Killed for its time: git had nothing to say about it.
-        const late = err.killed && err.signal === "SIGTERM" && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? `ETIMEDOUT: timed out after ${Math.round(within / 1000)} s ` : "";
-        const said = late + (stderr || err.message);
-        reject(new GitFailure(failureOf(`${said} ${err.message}`), hushed(net, said)));
+        const tooMuch = err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        const late = !tooMuch && err.killed && err.signal === "SIGTERM";
+        const said = (late ? `ETIMEDOUT: timed out after ${Math.round(within / 1000)} s ` : "") + (stderr || err.message);
+        const ended = tooMuch ? "more than it may say" : late ? `stopped after ${Math.round(within / 1000)} s` : typeof err.code === "number" ? `exit ${err.code}` : (err.signal ?? (typeof err.code === "string" ? err.code : "not started"));
+        const ssh = net !== undefined && net.secret === undefined;
+        reject(new GitFailure(failureOf(`${said}\n${err.message}`, ssh ? "ssh" : "https"), ssh ? said : causeOf(said, ended)));
       };
       const child = followed(givesWay(
         net?.secret === undefined
@@ -185,7 +188,7 @@ export function createGit(o: GitOptions) {
     const { hostKey, privateKey } = repo;
     if (hostKey === undefined || privateKey === undefined) throw new GitFailure("repoAuth", "no key to reach it with");
     const ssh = { ...repo, hostKey, privateKey };
-    return withKeys(ssh, (k) => fn({ env: envFor(ssh, k), config: [], hush: [] }));
+    return withKeys(ssh, (k) => fn({ env: envFor(ssh, k), config: [] }));
   }
   /** One command that talks to the host. */
   const asking = (net: Net, args: readonly string[], within = timeoutMs, signal?: AbortSignal): Promise<string> => git(args, net.env, undefined, within, signal, undefined, net);
@@ -199,7 +202,7 @@ export function createGit(o: GitOptions) {
     try {
       const out = await reaching(repo, (net) => asking(net, ["ls-remote", "--", repo.url, refOf(repo)], lookMs(repo)));
       const commit = out.split(/\s/)[0] ?? "";
-      return /^[0-9a-f]{40,64}$/.test(commit) ? { ok: true, commit } : { ok: false, code: "repoRef" };
+      return /^[0-9a-f]{40,64}$/.test(commit) && !(overHttps(repo) && repeats(repo.https, commit)) ? { ok: true, commit } : { ok: false, code: "repoRef" };
     } catch (e) {
       const code = e instanceof GitFailure && e.code !== "git" ? e.code : "repoUnreachable";
       return { ok: false, code };
@@ -215,6 +218,8 @@ export function createGit(o: GitOptions) {
     const branch = repo.branch ?? lines.map((l) => /^ref: refs\/heads\/(\S+)\tHEAD$/.exec(l)?.[1]).find((b) => b !== undefined);
     // The name comes from the host: read as a branch of ours, or not at all.
     if (!commit || !branch || !BRANCH.test(branch) || branch.startsWith("-") || branch.includes("..")) throw new GitFailure("repoRef", "no such branch");
+    // Said to whoever reads, as the version they read. A branch an administrator wrote is their own word.
+    if (overHttps(repo) && [commit, ...(repo.branch === null ? [branch] : [])].some((name) => repeats(repo.https, name))) throw new GitFailure("repoRef", "its branch or commit is named as what it was sent");
     return { branch, commit };
   }
 

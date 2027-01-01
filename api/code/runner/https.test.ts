@@ -10,7 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRunnerApp } from "./app";
 import { createGit, failureOf, GitFailure } from "./git";
-import { certificateFor, SIM_HOST, startHttpsSim, type HttpsSim } from "./httpsSim";
+import { ofOurs } from "./causes";
+import { certificateFor, line, REFS, SIM_HOST, startHttpsSim, type HttpsSim, type SimAnswer } from "./httpsSim";
+import { repeats } from "./https";
 import { createLibrary } from "./library";
 import { parseSync, repoTestSchema, type Remote, type SyncRepo } from "./protocol";
 import { gitIn } from "./gitSim";
@@ -45,7 +47,7 @@ afterAll(async () => {
   rmSync(base, { recursive: true, force: true });
 });
 beforeEach(() => {
-  sim.now = { user: "reader", secret: TOKEN, moved: null, echo: false, status: null };
+  sim.now = { user: "reader", secret: TOKEN, moved: null, answer: null, status: null };
   sim.seen.length = 0;
   sim.onRequest = null;
 });
@@ -116,11 +118,7 @@ describe("git over HTTPS", { timeout: 60_000 }, () => {
     await expect(git.fetchHistory(remote(), dir, "main", 30_000)).rejects.toMatchObject({ code: "repoAuth" });
     // The copy there was is still whole.
     expect(existsSync(join(dir, "HEAD"))).toBe(true);
-    sim.now.echo = true;
-    const e = await git.tip(remote()).catch((x: unknown) => x);
-    expect(e).toBeInstanceOf(GitFailure);
-    if (e instanceof GitFailure) expect([e.code, tells(e.message + e.detail)]).toEqual(["repoAuth", false]);
-    sim.now = { ...sim.now, echo: false, secret: TOKEN, status: 503 };
+    sim.now = { ...sim.now, secret: TOKEN, status: 503 };
     expect(await git.testAccess(remote())).toEqual({ ok: false, code: "repoUnreachable" });
   });
 
@@ -187,6 +185,92 @@ describe("git over HTTPS", { timeout: 60_000 }, () => {
     const now = commit("three");
     expect(await git.fetchHistory(remote(), dir, "main", 30_000)).toBe(now);
     expect(new Set(sim.seen.map((s) => s.path.split("/").slice(0, 3).join("/")))).toEqual(new Set(["/team/shop.git"]));
+  });
+});
+
+/** How a secret may be written. */
+const WRITTEN: Record<string, (s: string) => string> = {
+  "as it is": (s) => s,
+  "in percent": (s) => encodeURIComponent(s),
+  "in small percent": (s) => encodeURIComponent(s).replace(/%../g, (x) => x.toLowerCase()),
+  "in HTML": (s) => s.replaceAll("&", "&amp;").replaceAll("+", "&#43;"),
+  "in JSON": (s) => JSON.stringify({ said: s }).replaceAll("/", "\\/"),
+  "in hex": (s) => Buffer.from(s).toString("hex"),
+  "in base64": (s) => Buffer.from(s).toString("base64"),
+  backwards: (s) => [...s].reverse().join(""),
+  "in pieces": (s) => s.replace(/(.{4})/g, "$1 "),
+  "on lines": (s) => s.replace(/(.{4})/g, "$1\n"),
+};
+/** Where a host may write it for git to repeat. */
+const WHERE: Record<string, (text: string) => SimAnswer> = {
+  "the page of a refusal": (text) => ({ status: 403, headers: { "content-type": "text/plain" }, body: text }),
+  "an error of the protocol": (text) => ({ body: REFS + line(`ERR ${text}\n`) }),
+  "the service's name": (text) => ({ body: line(`# service=${text}\n`) + "0000" }),
+  "a branch's line": (text) => ({ body: `${REFS}${line(`${text}\n`)}0000` }),
+  "the kind of hashes": (text) => ({ body: `${REFS}${["version 2\n", "ls-refs\n", `object-format=${text}\n`].map(line).join("")}0000` }),
+  "another address": (text) => ({ status: 302, headers: { location: `https://${SIM_HOST}/${encodeURIComponent(text)}` }, body: "" }),
+};
+
+describe("what a host writes back", { timeout: 120_000 }, () => {
+  it.each(Object.keys(WHERE))("is never kept, in %s: a failure has our words alone", async (where) => {
+    const { git } = fresh();
+    for (const [how, write] of Object.entries(WRITTEN)) {
+      sim.now.answer = ({ secret }) => WHERE[where](write(secret));
+      const e = await git.tip(remote({ branch: null })).catch((x: unknown) => x);
+      expect(e, how).toBeInstanceOf(GitFailure);
+      const [, code, cause] = /^git: (\w+): (.*)$/s.exec(e instanceof Error ? e.message : "") ?? [];
+      expect([how, cause, ofOurs(cause)]).toEqual([how, cause, true]);
+      expect(await git.testAccess(remote())).toEqual({ ok: false, code: code === "git" ? "repoUnreachable" : code });
+    }
+  });
+
+  it("doesn't choose what the failure is", async () => {
+    const { git } = fresh();
+    for (const text of ["Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED", "No ED25519 host key is known"])
+      for (const where of Object.values(WHERE)) {
+        sim.now.answer = () => where(text);
+        const said = await git.testAccess(remote());
+        expect(said).toMatchObject({ ok: false });
+        expect(said).not.toMatchObject({ code: "hostKey" });
+      }
+    expect(failureOf("remote: Host key verification failed.\nfatal: unable to access 'https://h/x.git/': The requested URL returned error: 403")).toBe("repoAuth");
+  });
+
+  it("is no branch of its own, nor a commit, when it holds what was sent", async () => {
+    const { git } = fresh();
+    const https = { user: "reader", secret: "glpat-Ab9xZq7KfPw3", ca };
+    const refs = (branch: string, commit: string): SimAnswer => ({ body: `${REFS}${line(`${commit} HEAD\0symref=HEAD:refs/heads/${branch} agent=x\n`)}${line(`${commit} refs/heads/${branch}\n`)}0000` });
+    const sha = "a1".repeat(20);
+    sim.now.answer = () => refs("release/2027", sha);
+    expect(await git.tip(remote({ branch: null, https }))).toEqual({ branch: "release/2027", commit: sha });
+    for (const branch of [https.secret, `x/${https.secret.toUpperCase()}`, Buffer.from(https.secret).toString("hex"), Buffer.from(`reader:${https.secret}`).toString("base64url")]) {
+      sim.now.answer = () => refs(branch, sha);
+      await expect(git.tip(remote({ branch: null, https })), branch).rejects.toMatchObject({ code: "repoRef" });
+    }
+    const hex = { ...https, secret: "0123456789abcdef".repeat(3).slice(0, 40) };
+    sim.now.answer = () => refs("main", hex.secret);
+    expect(await git.testAccess(remote({ https: hex }))).toEqual({ ok: false, code: "repoRef" });
+    // A short password is found in any name: an ordinary one is left alone.
+    expect(repeats({ user: "jo", secret: "main" }, "main")).toBe(false);
+  });
+
+  it("isn't in the log either as a file's name, one this disk can't hold", async () => {
+    const { root, git } = fresh();
+    const before = sh("rev-parse", "HEAD");
+    const name = `${WRITTEN["in small percent"](TOKEN).replaceAll("/", "-")}${"n".repeat(300)}`;
+    const tree = execFileSync("git", ["-C", src, "mktree"], { input: `100644 blob ${sh("rev-parse", "HEAD:app.ts")}\t${name}\n`, encoding: "utf8" }).trim();
+    sh("update-ref", "refs/heads/main", sh("commit-tree", tree, "-p", before, "-m", "a long name"));
+    const told = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const library = createLibrary({ root, git, maxBytes: 1024 ** 3, reserveBytes: 0 });
+      await library.sync({ keep: [{ id: 1, url: remote().url }], repos: [{ id: 1, deny: [], print: "p", ...remote() }], now: [1] });
+      await library.settled();
+      expect((await library.state()).repos).toMatchObject([{ error: "failed", ready: null }]);
+      expect(told.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/^\[ai-runner\] repository 1: git: git: a file's name is too long for this disk \(exit \d+\)$/)]);
+    } finally {
+      told.mockRestore();
+      sh("update-ref", "refs/heads/main", before);
+    }
   });
 });
 

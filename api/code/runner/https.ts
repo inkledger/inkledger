@@ -18,14 +18,18 @@ esac
 exit 1
 `;
 
-/** How a command reaches a repository: its environment, its settings, and what must never be told. */
-export type Net = { env: NodeJS.ProcessEnv; config: readonly string[]; secret?: string; /** Never in git's words as we keep them: a host may say back what it was sent */ hush: readonly string[] };
+/** How a command reaches a repository: its environment, its settings, and what signs in. */
+export type Net = { env: NodeJS.ProcessEnv; config: readonly string[]; secret?: string };
 
-/** What the host itself said goes whole: it may be what it was sent, however written. */
-const HOST_SAID = /^\s*(remote:|(fatal|error): remote error:)/;
-/** git's words as they are kept. */
-export const hushed = (net: Net | undefined, text: string): string =>
-  net === undefined || net.hush.length === 0 ? text : net.hush.reduce((t, hidden) => t.replaceAll(hidden, "***"), text.split(/[\r\n]+/).filter((l) => !HOST_SAID.test(l)).join("\n"));
+const plain = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+/** Shorter than this, a secret is found in names that have nothing to do with it. */
+const TOLD_MIN = 8;
+/** Whether a name a host gave (its default branch, a commit) holds what it was sent, as it is or in the ways it is usually written. One set on it finds another way: this is for the careless. */
+export function repeats({ user, secret }: Pick<HttpsAccess, "user" | "secret">, name: string): boolean {
+  const given = plain(name);
+  const forms = [secret, `${user}:${secret}`].map((s) => Buffer.from(s));
+  return [secret, encodeURIComponent(secret), ...forms.flatMap((b) => [b.toString("hex"), b.toString("base64"), b.toString("base64url")])].map(plain).some((f) => f.length >= TOLD_MIN && given.includes(f));
+}
 
 export type HttpsRemote = Remote & { https: HttpsAccess };
 export const overHttps = (r: Remote): r is HttpsRemote => r.https !== undefined;
@@ -76,8 +80,7 @@ export async function withHttps<T>(repo: HttpsRemote, o: { env: NodeJS.ProcessEn
       config.push(`http.sslCAInfo=${file}`, `http.sslCAPath=${none}`);
     }
     const env = { ...o.env, GIT_ALLOW_PROTOCOL: "https", GIT_ASKPASS: askpass, IKL_ASKPASS_HOST: new URL(repo.url).host, NO_PROXY: "*" };
-    const basic = Buffer.from(`${user}:${secret}`).toString("base64");
-    return await fn({ env, config, secret, hush: [secret, encodeURIComponent(secret), basic, basic.replace(/=+$/, "")] });
+    return await fn({ env, config, secret });
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true });
   }
