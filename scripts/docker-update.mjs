@@ -250,7 +250,7 @@ if (healthyMs === null || rehearse) {
     if (endAccess) console.error("  Access changed since that dump: its sessions, keys, tokens and links end with it, everyone signs in again");
     recreateDatabase(run, psql);
     console.log(`$ docker ${pgRestoreArgs(DB).join(" ")}`);
-    restoreDump(dump, DB, { endAccess, off: after.off });
+    restoreDump(dump, DB, { endAccess, after });
     const said = accountsSaid(after);
     if (said) console.error(said);
   }

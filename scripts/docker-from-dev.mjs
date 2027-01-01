@@ -55,16 +55,17 @@ if (!dry) mkdirSync(BACKUPS, { recursive: true, mode: 0o700 });
 const before = join(BACKUPS, `inkledger-${t}.dump`);
 const fromDev = join(BACKUPS, `dev-${devDb}-${t}.dump`);
 
-function replaceDatabase(dump) {
+/** back: the database this run replaced, put back as it was a moment ago. */
+function replaceDatabase(dump, { back = false } = {}) {
   // Whoever is off on the database replaced stays off, when it is the same people's (a dev database copied from it).
-  const after = dry ? null : accountsAfter(accountsInDump(dump, DB, { tag: "docker-from-dev" }), accountsNow(DB));
+  const after = dry || back ? null : accountsAfter(accountsInDump(dump, DB, { tag: "docker-from-dev" }), accountsNow(DB));
   if (after?.refused === "owner") throw new Error("no owner of that database is on here: turn one on first");
   recreateDatabase(run, psql);
   // Another database takes this one's place: what opened an account on either opens nothing (end-access.mjs).
   console.log(`$ docker exec -i ${DB} pg_restore | psql (one transaction, ending the access it holds) < ${dump}`);
-  if (!after) return;
-  restoreDump(dump, DB, { noAcl: true, endAccess: true, off: after.off, tag: "docker-from-dev" });
-  const said = accountsSaid(after);
+  if (dry) return;
+  restoreDump(dump, DB, { noAcl: true, endAccess: true, after, tag: "docker-from-dev" });
+  const said = after && accountsSaid(after);
   if (said) console.log(said);
 }
 
@@ -104,7 +105,7 @@ try {
   console.error(`✗ Import failed: ${error.message}`);
   try {
     run("docker", [...COMPOSE, "stop", APP]);
-    replaceDatabase(before);
+    replaceDatabase(before, { back: true });
     run("docker", [...COMPOSE, "up", "-d", "--no-deps", "--no-build", APP]);
     if (!(await waitHealthy())) throw new Error("the restored stack is not healthy");
     console.error(`✓ Previous database restored from ${before}`);

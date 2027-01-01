@@ -1,7 +1,7 @@
 // Accounts in the browser: a new server's first sign-in, and an invite.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { answered, dialogInEveryLook, fakeProcedures, start, withApp } from "./harness.mjs";
@@ -161,6 +161,10 @@ test("restoring a backup says who stays off; on a server it wasn't made on, it a
     PG_DUMP_BIN: tool("pg_dump", 'for a in "$@"; do case "$a" in --file=*) echo dump > "${a#--file=}";; esac; done'),
     PG_RESTORE_BIN: tool("pg_restore", 'case "$*" in *--table=users*) echo "COPY public.users (id, username, role, password_hash, disabled_at, created_at) FROM stdin;"; cat "' + held + "\"; echo '\\.';; *) echo '-- the dump';; esac"),
     PSQL_BIN: tool("psql", 'cat > "' + join(dir, "psql.sql") + '"'),
+    // One copy off-site, in a repository that answers from here.
+    RESTIC_REPOSITORY: join(dir, "repo"),
+    RESTIC_PASSWORD: "e2e",
+    RESTIC_BIN: tool("restic", 'case "$1" in snapshots) echo \'[{"id":"s1","time":"2026-02-01T02:00:00Z","tags":["inkledger","inkledger-20260201-020000"],"paths":["/stage"]}]\';; dump) echo dump;; esac'),
   };
   writeFileSync(join(dir, "inkledger-20260101-020000.dump"), "dump");
   return withApp({ env, viewport: { width: 390, height: 844 } }, async ({ page, base, db }) => {
@@ -200,6 +204,31 @@ test("restoring a backup says who stays off; on a server it wasn't made on, it a
     await dialog.getByText("These stay off, turned off or deleted since the backup: bea.", { exact: false }).waitFor();
     await dialog.getByText("These have the password they had then: " + me.username, { exact: false }).waitFor();
     await dialogInEveryLook(page, dialog, process.env.RESTORE_SHOT && process.env.RESTORE_SHOT + "-said");
+    // Refused (no owner would be on, turned off a moment ago): it says why, and stays open with what it asks.
+    holds(0, "member");
+    await db.q("INSERT INTO users (id, username, display_name, role, disabled_at, created_at) VALUES (4, 'dora', 'Dora', 'admin', 5, 40)");
+    writeFileSync(held, readFileSync(held, "utf8") + ["4", "dora", "admin", "\\N", "\\N", "40"].join("\t") + "\n");
+    await dialog.getByRole("button", { name: "Restore" }).click();
+    await dialog.getByRole("alert").filter({ hasText: "No owner would be on after this restore" }).waitFor();
+    holds(0);
+    await restored(dialog);
+    assert.equal(turnedOff(), "2");
+
+    // A copy off-site: downloaded first, then the same is said of it before anything changes.
+    rmSync(join(dir, "psql.sql"));
+    const offsite = page.locator("#backup-offsite");
+    await offsite.getByRole("radio", { name: "restic" }).click();
+    const kept = answered(page, "backup.offsiteUpdate");
+    await offsite.getByRole("button", { name: "Save" }).click();
+    await kept;
+    await page.getByRole("button", { name: "Show the copies" }).click();
+    await page.getByRole("listitem").filter({ hasText: "inkledger-20260201-020000.dump" }).getByRole("button", { name: "Restore" }).click();
+    const copy = page.getByRole("alertdialog", { name: "Restore this off-site copy?" });
+    await dialogInEveryLook(page, copy, process.env.RESTORE_SHOT && process.env.RESTORE_SHOT + "-copy");
+    await copy.getByRole("button", { name: "Download" }).click();
+    dialog = page.getByRole("alertdialog", { name: "Restore this backup?" });
+    await dialog.getByText("These stay off, turned off or deleted since the backup: bea.", { exact: false }).waitFor();
+    assert.deepEqual([existsSync(join(dir, "inkledger-20260201-020000.dump")), existsSync(join(dir, "psql.sql"))], [true, false], "here, and nothing restored yet");
     await restored(dialog);
     assert.equal(turnedOff(), "2");
   });

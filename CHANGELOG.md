@@ -22,7 +22,10 @@ was ended stays ended: after a restore, where whoever was turned off since stays
   makes a new one. From now on turning off whoever made a token ends it for good, and the confirmation says so first.
 - Restoring a backup no longer turns anyone on again: whoever was turned off or erased since stays off until an owner
   turns them on. Where nobody can say who that is (a new server, a database that doesn't answer), the restore asks
-  before it changes anything; on a cluster, and by hand, with `--keep-off <usernames | none>`.
+  before it changes anything; on a cluster, and by hand, with `--keep-off <usernames | none>`. A single sign-on
+  provider turned off or removed since stays off too, and none makes accounts by itself until an owner turns that on
+  again (Settings › Single sign-on).
+- An off-site copy is downloaded first; what the restore does of its accounts is shown before you confirm it.
 - Turning an account off, in Settings or through SCIM, now ends its agent keys, its Outlook add-in's key and its shared
   links for good. Turned on again, accounts turned off before this update included, they link them anew.
 

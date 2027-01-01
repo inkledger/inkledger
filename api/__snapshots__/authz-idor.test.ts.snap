@@ -310,6 +310,13 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "backup.offsiteFetch": {
+    "auditor": "deny",
+    "it-admin": "deny",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
   "backup.offsiteList": {
     "auditor": "deny",
     "it-admin": "allow",

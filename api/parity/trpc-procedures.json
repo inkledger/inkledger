@@ -276,6 +276,10 @@
     "type": "query"
   },
   {
+    "path": "backup.offsiteFetch",
+    "type": "mutation"
+  },
+  {
     "path": "backup.offsiteList",
     "type": "query"
   },

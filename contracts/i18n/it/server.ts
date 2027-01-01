@@ -243,7 +243,7 @@ export const server: Shape<typeof en> = {
   sso: {
     ownerIdentity: "Ci sono account che accedono con questo provider: solo un proprietario può cambiare ciò che lo identifica.",
     mapOpensCode: "Con questa modifica chi accede con questo provider potrebbe leggere repository che il tuo account non legge: conta anche togliere o spostare un gruppo, come pure gli scope e il claim da cui arrivano i gruppi. Chiedi a chi gestisce il server.",
-    mapBeyondYou: "I gruppi o l'accesso predefinito danno più di quanto il tuo account possa dare in Impostazioni › Account: chiedi a un proprietario.",
+    mapBeyondYou: "I gruppi o l'accesso predefinito danno più di quanto il tuo account possa dare in Impostazioni › Utenti: chiedi a un proprietario.",
     mapLedTeam: "I gruppi o l'accesso predefinito mettono persone in un team guidato da altri, e chi lo guida leggerebbe il loro tempo: chiedi a un proprietario.",
     providerBeyondYou: "Con questo provider alcune persone hanno più di quanto il tuo account possa dare: solo un proprietario lo cambia o lo rimuove.",
     ownerScimToken: "Ci sono account che accedono con un provider di identità: solo un proprietario può creare un token SCIM.",
@@ -316,7 +316,7 @@ export const server: Shape<typeof en> = {
     exitedWith: "{bin} uscito con {code}",
     invalid: "Backup non valido",
     notFound: "Backup non trovato",
-    sayWhoStaysOff: "Questo server non può sapere chi è stato disattivato dopo questo backup: non è quello su cui è stato fatto. Ripristina {name} dall'elenco dei backup salvati, dove scegli chi può rientrare. Non è cambiato niente.",
+    sayWhoStaysOff: "I dati di qui non dicono chi degli account del backup è stato disattivato dopo. Ripristina {name} dall'elenco dei backup salvati, dove scegli chi può rientrare. Non è cambiato niente.",
     noOwnerOn: "Dopo questo ripristino nessun proprietario sarebbe attivo: quelli del backup ({names}) qui sono disattivati, cancellati o non scelti. Prima attivane uno. Non è cambiato niente.",
     busy: "Un ripristino è già in corso: aspetta che finisca.",
     offsitePrivate: "{host} è su una rete privata: elencalo in REMOTE_ALLOWED_HOSTS per mandarvi le copie.",

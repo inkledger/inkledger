@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { accountsAfter, accountsIn, accountsSaid, namedIn, namesGiven, turnOffNamedSql, turnOffSql, type HeldAccount } from "../scripts/lib/restore-accounts.mjs";
+import { accountsAfter, accountsIn, afterSql, accountsSaid, namedIn, namesGiven, turnOffNamedSql, turnOffSql, type HeldAccount } from "../scripts/lib/restore-accounts.mjs";
 
 /** Who is on after a dump takes the database's place (scripts/lib/restore-accounts.mjs): what its SQL does to a real dump is scripts/restore-access.ts. */
 const someone = (id: number, o: Partial<HeldAccount> = {}): HeldAccount => ({ id, createdAt: id * 10, username: `u${id}`, on: true, owner: false, password: "p", ...o });
@@ -37,8 +37,8 @@ describe("accountsAfter", () => {
   it("names whose password is the old one, and who is an owner again, among those left on", () => {
     const after = accountsAfter([boss, someone(2), someone(3, { owner: true }), someone(4, { owner: true })], [boss, someone(2, { password: "new" }), someone(3), someone(4, { on: false, password: "new" })]);
     expect([ids(after.off), ids(after.oldPassword), ids(after.ownerAgain)]).toEqual([[4], [2], [3]]);
-    expect(accountsSaid(after)?.split("\n")).toEqual([expect.stringMatching(/Kept off.*: u4\. /), expect.stringMatching(/password is the dump's again.*: u2\. /), expect.stringMatching(/Owner again.*: u3\. /)]);
-    expect(accountsSaid(accountsAfter([boss], [boss]))).toBeNull();
+    expect(accountsSaid(after)?.split("\n")).toEqual([expect.stringMatching(/Kept off.*: u4\. /), expect.stringMatching(/password is the dump's again.*: u2\. /), expect.stringMatching(/Owner again.*: u3\. /), expect.stringContaining("makes no account by itself")]);
+    expect(accountsSaid({ ...accountsAfter([boss], [boss]), makesAccounts: true })).toBeNull();
   });
   it.each([["it doesn't answer", null], ["it is empty", []], ["it is another server's", [someone(1, { createdAt: 5 })]]])("a database that can't say (%s): refused until someone does", (_, now) => {
     expect(accountsAfter([boss, someone(2)], now)).toMatchObject({ known: false, refused: "who", off: [] });
@@ -50,6 +50,16 @@ describe("accountsAfter", () => {
   it("what an administrator says adds to what the database knows, never takes from it", () => {
     expect(ids(accountsAfter([boss, someone(2), someone(3)], [boss, someone(2, { on: false }), someone(3)], (a) => a.id === 3).off)).toEqual([2, 3]);
     expect(ids(accountsAfter([boss, someone(2)], [boss, someone(2, { on: false })], () => false).off)).toEqual([2]);
+  });
+  it("the data is older than an account of the dump (a restore undone): it can't say of that one, and asks", () => {
+    // Zoe came after the backup restored by mistake: the data here never had her, and gave no id as high as hers.
+    const zoe = someone(7, { owner: true });
+    const now = [someone(1, { last: 4 }), someone(2, { on: false, last: 4 })];
+    const dump = [someone(1), someone(2), someone(3), zoe];
+    const first = accountsAfter(dump, now);
+    expect([first.refused, ids(first.ask), ids(first.off)]).toEqual(["who", [7], [2, 3]]);
+    expect(accountsAfter(dump, now, () => false)).toMatchObject({ refused: null, off: [{ id: 2 }, { id: 3 }], oldPassword: [], ownerAgain: [] });
+    expect(accountsAfter(dump, now, (a) => a.id === 7).refused).toBe("owner");
   });
   it("no owner left on: refused; a dump with nobody in it has nothing to ask", () => {
     expect(accountsAfter([boss, someone(2)], [{ ...boss, on: false }, someone(2)]).refused).toBe("owner");
@@ -63,6 +73,18 @@ describe("what goes into psql", () => {
     expect(turnOffSql([])).toBe("");
     expect(turnOffSql([{ id: 2 }, { id: 3 }])).toMatch(/disabled_at IS NULL AND id IN \(2, 3\);\n$/);
     expect(() => turnOffSql([{ id: Number("2); DROP") }])).toThrow();
+  });
+  it("a provider is on only if it is now, by number alone; none makes accounts by itself, but after an update's rollback", () => {
+    const provider = (id: number, on = true) => ({ id, createdAt: id * 10, name: `P${id}`, on });
+    const after = accountsAfter([someone(1)], [{ ...someone(1), providers: [provider(1), provider(2, false)] }]);
+    expect(afterSql(after)).toMatch(/identity_providers SET disabled_at = .* AND \(id, created_at\) NOT IN \(\(1, 10\)\);/);
+    expect(afterSql(after)).toContain("SET jit_enabled = 0");
+    expect(accountsSaid(after)).toContain("kept off: P2");
+    expect(afterSql({ ...after, makesAccounts: true })).not.toContain("jit_enabled");
+    expect(afterSql(accountsAfter([someone(1)], [{ ...someone(1), providers: [] }]))).toContain("WHERE disabled_at IS NULL;");
+    // Another server's: nobody can say which are off; accounts are asked about.
+    expect(afterSql(accountsAfter([someone(1)], null, () => false))).not.toContain("SET disabled_at");
+    expect(() => afterSql({ ...after, providers: [{ ...provider(1), createdAt: Number("x") }] })).toThrow();
   });
   it("--keep-off: names with commas, or none; nothing that could be SQL; a name the dump doesn't have is an error", () => {
     expect([namesGiven("Ann, bob"), namesGiven("none")]).toEqual([["ann", "bob"], []]);

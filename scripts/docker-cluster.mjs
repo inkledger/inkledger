@@ -236,12 +236,11 @@ export async function main(cfg) {
    * @param {{ endAccess: boolean, after: import("./lib/restore-accounts.mjs").AccountsAfter | null }} o
    */
   function restoreDump(file, { endAccess, after }) {
-    const off = after?.off ?? [];
-    if (endAccess || off.length) console.log("  Its sessions, keys, tokens and links end with it: everyone signs in again");
+    if (endAccess || after?.off.length) console.log("  Its sessions, keys, tokens and links end with it: everyone signs in again");
     recreateDatabase(run, psql);
     console.log(`$ docker ${pgRestoreArgs("<db>").join(" ")} < ${file}`);
     if (dry) return;
-    restoreDumpInto(file, dbContainer(), { endAccess, off });
+    restoreDumpInto(file, dbContainer(), { endAccess, after });
     accounts = after && accountsSaid(after);
   }
 
@@ -403,11 +402,12 @@ export async function main(cfg) {
       fail(`✗ --keep-off: ${e instanceof Error ? e.message : String(e)}. Nothing changed.`, "unchanged");
     }
     const said = (after) => {
-      const on = after.on.map(accountName).join(", ");
       if (after.refused === "who")
         return [
-          "✗ Nobody can say who was turned off since that dump: the database here doesn't answer, is empty, or isn't the one the dump was made of.",
-          `  On in the dump: ${on}`,
+          after.known
+            ? "✗ The data here is older than some of the dump's accounts: it can't say whether they were turned off since."
+            : "✗ Nobody can say who was turned off since that dump: the database here doesn't answer, is empty, or isn't the one the dump was made of.",
+          `  On in the dump: ${after.ask.map(accountName).join(", ")}`,
           "  Check them against who works here now, then run this again with who stays off: --keep-off ann,bob (or --keep-off none)",
         ].join("\n");
       if (after.refused === "owner") return `✗ No owner would be on after it: every owner of the dump (${after.on.filter((a) => a.owner).map(accountName).join(", ")}) is off, or gone, here, or in --keep-off. Turn one on first (Settings › Users, or node dist/cli.js reset-password <username>).`;

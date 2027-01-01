@@ -141,9 +141,22 @@ export const backupRouter = createRouter({
   }),
 
   /**
-   * An off-site copy brought back (downloaded, decrypted, verified) and restored by the
-   * same path as a saved one. Owners with restoreBackups only, like restore.
+   * An off-site copy brought back (downloaded, decrypted, verified) among the saved ones, nothing restored:
+   * restorePreview then says what becomes of its accounts, and restore does it. Owners only, like restore.
    */
+  offsiteFetch: restoring.input(z.object({ name: z.string().max(100) })).mutation(async ({ input, ctx }) => {
+    if (!ctx.user.access.owner) throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
+    ctx.audit.set({ target: { type: "backup", id: input.name }, after: { name: input.name } });
+    try {
+      const got = await fetchOffsite(input.name);
+      ctx.audit.set({ after: { name: got.name, data: got.data } });
+      return got;
+    } catch (e) {
+      throw fail(e);
+    }
+  }),
+
+  /** Both in one call (the page asks in between): refused when this server can't say who was turned off since. */
   offsiteRestore: restoring.input(z.object({ name: z.string().max(100) })).mutation(async ({ input, ctx }) => {
     if (!ctx.user.access.owner) throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
     ctx.audit.set({ target: { type: "backup", id: input.name }, after: { name: input.name } });

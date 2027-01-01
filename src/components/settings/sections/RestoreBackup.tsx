@@ -10,82 +10,58 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 
-type Accounts = { keptOff: string[]; oldPassword: string[]; ownerAgain: string[] };
-const anyone = (a: Accounts) => a.keptOff.length + a.oldPassword.length + a.ownerAgain.length > 0;
 /** Every name: whoever restores answers for each. */
 const all = (names: string[]) => ({ names: namesList(names, names.length) });
 
-/** What a restore does of the accounts: who stays off, whose password is the old one, who is an owner again. */
-function WhatBecomes({ of }: { of: Accounts }) {
-  return (
-    <>
-      {of.keptOff.length > 0 && <p>{t("settings.backup.keptOff", all(of.keptOff))}</p>}
-      {of.oldPassword.length > 0 && <p>{t("settings.backup.oldPassword", all(of.oldPassword))}</p>}
-      {of.ownerAgain.length > 0 && <p>{t("settings.backup.ownerAgain", all(of.ownerAgain))}</p>}
-    </>
-  );
-}
-
 /**
- * Asked before a backup is restored: a saved one says first what becomes of its accounts, and asks who gets
- * back in when this server can't know who was turned off since. An off-site copy says it after: it isn't here yet.
+ * Asked before a backup is restored: what becomes of its accounts (who stays off, whose password is the old
+ * one, who is an owner again), and who gets back in when this server can't know who was turned off since.
+ * An off-site copy is downloaded first, so the same is said of it before anything changes: after a restore
+ * whoever did it may be signed out, and would never read it. A refusal stays in the dialog, with the choices.
  */
 export function RestoreBackupDialog({ name, offsite = false, onClose }: { name: string; offsite?: boolean; onClose: () => void }) {
-  const preview = trpc.backup.restorePreview.useQuery({ name }, { enabled: !offsite, retry: false, staleTime: 0, gcTime: 0 });
+  const utils = trpc.useUtils();
+  const [here, setHere] = useState(!offsite);
+  const preview = trpc.backup.restorePreview.useQuery({ name }, { enabled: here, retry: false, staleTime: 0, gcTime: 0 });
   const [backIn, setBackIn] = useState<number[]>([]);
-  const [done, setDone] = useState<(Accounts & { safety: string }) | null>(null);
-  const reload = () => window.location.reload();
-  const outcome = {
-    onSuccess: (r: Accounts & { safety: string }) => {
-      if (offsite && anyone(r)) return setDone(r);
+  const fetch = trpc.backup.offsiteFetch.useMutation({
+    onSuccess: () => {
+      setHere(true);
+      void utils.backup.get.invalidate();
+    },
+  });
+  const restore = trpc.backup.restore.useMutation({
+    onSuccess: r => {
       onClose();
       toast.success(t("settings.backup.restored"), { description: t("settings.backup.restoredHint", { safety: r.safety }) });
-      setTimeout(reload, 1200);
+      setTimeout(() => window.location.reload(), 1200);
     },
-    onError: (e: unknown) => {
-      onClose();
-      toast.error(t("settings.backup.restoreFailed", { message: failureText(e) }));
-    },
-  };
-  const saved = trpc.backup.restore.useMutation(outcome);
-  const copy = trpc.backup.offsiteRestore.useMutation(outcome);
-  const busy = saved.isPending || copy.isPending;
-  const ask = preview.data?.ask ?? null;
-  const ready = offsite || (preview.data !== undefined && (!ask || ask.some(a => a.owner && backIn.includes(a.id))));
-  const go = () => (offsite ? copy.mutate({ name }) : saved.mutate({ name, ...(ask ? { stayOff: ask.filter(a => !backIn.includes(a.id)).map(a => a.id) } : {}) }));
+    // Someone may have been turned off meanwhile: what becomes of the accounts is asked again.
+    onError: () => void preview.refetch(),
+  });
+  const busy = fetch.isPending || restore.isPending;
+  const failed = fetch.error ?? restore.error;
+  const of = preview.data;
+  const ask = of?.ask ?? null;
+  const ready = !here || (of !== undefined && (!ask || of.owner || ask.some(a => a.owner && backIn.includes(a.id))));
+  const go = () => (here ? restore.mutate({ name, ...(ask ? { stayOff: ask.filter(a => !backIn.includes(a.id)).map(a => a.id) } : {}) }) : fetch.mutate({ name }));
 
-  if (done)
-    return (
-      <AlertDialog open>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("settings.backup.restored")}</AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="grid gap-2 [overflow-wrap:anywhere]">
-                <WhatBecomes of={done} />
-                <p>{t("settings.backup.restoredHint", { safety: done.safety })}</p>
-              </div>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction onClick={reload}>{t("settings.backup.reload")}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    );
   return (
     <AlertDialog open onOpenChange={o => !o && !busy && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t(offsite ? "settings.backup.offsite.restoreTitle" : "settings.backup.restoreTitle")}</AlertDialogTitle>
+          <AlertDialogTitle>{t(here ? "settings.backup.restoreTitle" : "settings.backup.offsite.restoreTitle")}</AlertDialogTitle>
           <AlertDialogDescription asChild>
             <div className="grid gap-2 [overflow-wrap:anywhere]">
-              <p>{t(offsite ? "settings.backup.offsite.restoreBody" : "settings.backup.restoreBody")}</p>
-              {preview.data && <WhatBecomes of={preview.data} />}
+              <p>{t(here ? "settings.backup.restoreBody" : "settings.backup.offsite.restoreBody")}</p>
+              {of && of.keptOff.length > 0 && <p>{t("settings.backup.keptOff", all(of.keptOff))}</p>}
+              {of && of.oldPassword.length > 0 && <p>{t("settings.backup.oldPassword", all(of.oldPassword))}</p>}
+              {of && of.ownerAgain.length > 0 && <p>{t("settings.backup.ownerAgain", all(of.ownerAgain))}</p>}
+              {of && of.providersOff.length > 0 && <p>{t("settings.backup.providersOff", all(of.providersOff))}</p>}
             </div>
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {!offsite && preview.isPending && <Skeleton className="h-12" />}
+        {here && preview.isPending && <Skeleton className="h-12" />}
         {preview.error && <ErrorState message={errorText(preview.error)} onRetry={() => preview.refetch()} />}
         {ask && (
           <fieldset className="grid min-w-0 gap-2" disabled={busy}>
@@ -105,6 +81,11 @@ export function RestoreBackupDialog({ name, offsite = false, onClose }: { name: 
             </Button>
           </fieldset>
         )}
+        {failed && !busy && (
+          <p role="alert" className="text-body-sm text-destructive [overflow-wrap:anywhere]">
+            {t("settings.backup.restoreFailed", { message: failureText(failed) })}
+          </p>
+        )}
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t("common.cancel")}</AlertDialogCancel>
           <AlertDialogAction
@@ -115,7 +96,7 @@ export function RestoreBackupDialog({ name, offsite = false, onClose }: { name: 
               go();
             }}
           >
-            {busy ? t("settings.backup.restoring") : t("settings.backup.restore")}
+            {here ? t(busy ? "settings.backup.restoring" : "settings.backup.restore") : t(busy ? "settings.backup.offsite.downloading" : "settings.backup.offsite.download")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

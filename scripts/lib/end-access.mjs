@@ -31,6 +31,7 @@ export const LIVE_ACCESS = [
   ["invites", "SELECT 'invites ' || id FROM public.invites WHERE used_at IS NULL AND expires_at > extract(epoch from now()) * 1000"],
   ["agent_keys", "SELECT 'agent_keys ' || key_hash FROM public.agent_keys WHERE revoked_at IS NULL"],
   ["scim_tokens", "SELECT 'scim_tokens ' || token_hash FROM public.scim_tokens WHERE revoked_at IS NULL"],
+  ["identity_providers", "SELECT 'identity_providers ' || id FROM public.identity_providers WHERE disabled_at IS NULL"],
   ["settings", "SELECT 'settings ' || user_id || ' ' || share_link_generation FROM public.settings"],
 ]
   .map(([table, sql]) => `SELECT ${"$q$"}${sql}${"$q$"} WHERE to_regclass('public.${table}') IS NOT NULL \\gexec\n`)

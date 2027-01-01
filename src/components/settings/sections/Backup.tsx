@@ -56,7 +56,8 @@ export function BackupSection() {
   const [restoring, setRestoring] = useState<string | null>(null);
 
   if (info.isPending) return <Skeleton className="m-6 h-64" />;
-  if (info.error) return <ErrorState message={errorText(info.error)} onRetry={() => info.refetch()} />;
+  // A refresh that fails keeps the page, and what is being typed or confirmed in it.
+  if (!info.data) return <ErrorState message={errorText(info.error)} onRetry={() => info.refetch()} />;
   const { settings, state, dir, writable, scheduled, next, files, canDownload, canRestore } = info.data;
 
   return (

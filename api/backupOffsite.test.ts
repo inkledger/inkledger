@@ -501,11 +501,13 @@ describe("who may do what", () => {
     const name = dumpName("20261124");
     const plain = await caller("member", []);
     await expect(plain.backup.offsiteRestore({ name })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(plain.backup.offsiteFetch({ name })).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(plain.backup.drill()).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(plain.backup.offsiteUpdate({ kind: "none" })).rejects.toMatchObject({ code: "FORBIDDEN" });
     // restoreBackups without being an owner: still no (the backup's accounts come back with it).
     const restorer = await caller("member", ["restoreBackups", "runBackups"]);
     await expect(restorer.backup.offsiteRestore({ name })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(restorer.backup.offsiteFetch({ name })).rejects.toMatchObject({ code: "FORBIDDEN" });
     // runBackups: settings and status, never the secret.
     const view = await restorer.backup.get();
     expect(view.canRestore).toBe(false);

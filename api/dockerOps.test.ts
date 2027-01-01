@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Spawn, SpawnCall } from "../scripts/lib/docker-ops.mjs";
 import { END_ACCESS, LIVE_ACCESS, accessEnded } from "../scripts/lib/end-access.mjs";
+import { accountsAfter } from "../scripts/lib/restore-accounts.mjs";
 import { accountsAfterRollback, accountsInDump, accountsNow, dumpTo, liveAccess, newImages, pgRestoreArgs, pgRestoreEndingAccessArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "../scripts/lib/docker-ops.mjs";
 
 const dirs: string[] = [];
@@ -124,16 +125,17 @@ describe("docker-ops", () => {
     const file = path.join(tmp(), "in.dump");
     writeFileSync(file, "PGDMP");
     const r = recorder();
-    restoreDump(file, "abc123", { off: [ann], spawn: r.spawn });
-    expect(r.calls[0]?.args).toEqual(pgRestoreEndingAccessArgs("abc123", { off: [ann] }));
-    expect(r.calls[0]?.args[3]).toMatch(/^END_ACCESS=[\s\S]*DELETE FROM public\.sessions[\s\S]*UPDATE public\.users SET disabled_at[^;]*id IN \(2\);\n$/);
+    const after = accountsAfter([{ ...ann, id: 1, owner: true }, ann], [{ ...ann, id: 1, owner: true }, { ...ann, on: false }]);
+    restoreDump(file, "abc123", { after, spawn: r.spawn });
+    expect(r.calls[0]?.args).toEqual(pgRestoreEndingAccessArgs("abc123", { after }));
+    expect(r.calls[0]?.args[3]).toMatch(/^END_ACCESS=[\s\S]*DELETE FROM public\.sessions[\s\S]*UPDATE public\.users SET disabled_at[^;]*id IN \(2\);\n[\s\S]*jit_enabled = 0/);
   });
 
   it("an update's rollback goes on when the accounts can't be read, and says so", () => {
     const file = path.join(tmp(), "in.dump");
     writeFileSync(file, "PGDMP");
     const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    expect(accountsAfterRollback(file, "abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toMatchObject({ known: false, off: [] });
+    expect(accountsAfterRollback(file, "abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toMatchObject({ known: false, off: [], makesAccounts: true });
     expect(said).toHaveBeenCalled();
     said.mockRestore();
     const off = JSON.stringify({ ...ann, on: false });

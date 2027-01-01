@@ -192,6 +192,7 @@ export const AUDIT_ACTIONS = {
   "backup.download": ["name", "size"],
   "backup.offsiteUpdate": ["kind", "endpoint", "bucket", "prefix", "region", "accessKeyId", "keepDaily", "keepWeekly", "keepMonthly", "objectLockDays", "objectLockMode"],
   "backup.offsiteUpload": ["name", "lastOkAt", "lastError"],
+  "backup.offsiteFetch": ["name", "data"],
   "backup.offsiteRestore": ["name", "data", "safety"],
   "backup.drill": ["dump", "ok", "users", "worklogs", "connections", "migrationHead", "sealedUnreadable", "error", "scheduled"],
   "backup.drillUpdate": ["weekly"],

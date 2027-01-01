@@ -74,6 +74,7 @@ export interface FrozenIn {
   "backup.drill": void;
   "backup.drillUpdate": { weekly: boolean };
   "backup.get": void;
+  "backup.offsiteFetch": { name: string };
   "backup.offsiteList": void;
   "backup.offsiteRestore": { name: string };
   "backup.offsiteUpdate": { accessKeyId?: string | undefined; bucket?: string | undefined; endpoint?: string | undefined; keepDaily?: number | undefined; keepMonthly?: number | undefined; keepWeekly?: number | undefined; kind?: "none" | "restic" | "s3" | undefined; objectLockDays?: number | undefined; objectLockMode?: "COMPLIANCE" | "GOVERNANCE" | undefined; prefix?: string | undefined; region?: string | undefined; secret?: string | undefined };
@@ -629,12 +630,13 @@ export interface FrozenOut {
   "backup.drill": { at: number; buildHead: number; connections: null | number; dump: null | string; durationMs: number; error: null | string; migrationHead: null | number; ok: boolean; sealed: null | number; sealedUnreadable: null | number; users: null | number; worklogs: null | number };
   "backup.drillUpdate": { weekly: boolean };
   "backup.get": { backupKeySet: boolean; canDownload: boolean; canRestore: boolean; canSetOffsite: boolean; dir: string; drill: null | { at: number; buildHead: number; connections: null | number; dump: null | string; durationMs: number; error: null | string; migrationHead: null | number; ok: boolean; sealed: null | number; sealedUnreadable: null | number; users: null | number; worklogs: null | number }; drillSettings: { weekly: boolean }; files: { at: number; name: string; size: number }[]; next: null | number; offsite: { accessKeyId: string; bucket: string; endpoint: string; keepDaily: number; keepMonthly: number; keepWeekly: number; kind: "none" | "restic" | "s3"; objectLockDays: number; objectLockMode: "COMPLIANCE" | "GOVERNANCE"; prefix: string; region: string } & { hasSecret: boolean }; offsiteState: { lastBytes: null | number; lastError: null | string; lastErrorAt: null | number; lastName: null | string; lastOkAt: null | number }; readOnly: boolean; resticConfigured: boolean; scheduled: boolean; settings: { keep: number; schedule: "daily" | "hourly" | "off" | "weekly"; time: string; weekday: number }; state: { lastError: null | string; lastErrorAt: null | number; lastOkAt: null | number }; writable: boolean };
+  "backup.offsiteFetch": { data: null | string; name: string };
   "backup.offsiteList": { at: number; name: string; size: null | number }[];
-  "backup.offsiteRestore": { data: null | string; keptOff: string[]; oldPassword: string[]; ownerAgain: string[]; safety: string };
+  "backup.offsiteRestore": { data: null | string; keptOff: string[]; oldPassword: string[]; ownerAgain: string[]; providersOff: string[]; safety: string };
   "backup.offsiteUpdate": { accessKeyId: string; bucket: string; endpoint: string; keepDaily: number; keepMonthly: number; keepWeekly: number; kind: "none" | "restic" | "s3"; objectLockDays: number; objectLockMode: "COMPLIANCE" | "GOVERNANCE"; prefix: string; region: string } & { hasSecret: boolean };
   "backup.offsiteUpload": { name: string };
-  "backup.restore": { keptOff: string[]; oldPassword: string[]; ownerAgain: string[]; safety: string };
-  "backup.restorePreview": { ask: null | { id: number; name: string; owner: boolean }[] } & { keptOff: string[]; oldPassword: string[]; ownerAgain: string[] };
+  "backup.restore": { keptOff: string[]; oldPassword: string[]; ownerAgain: string[]; providersOff: string[]; safety: string };
+  "backup.restorePreview": { ask: null | { id: number; name: string; owner: boolean }[]; owner: boolean } & { keptOff: string[]; oldPassword: string[]; ownerAgain: string[]; providersOff: string[] };
   "backup.run": { name: string };
   "backup.update": { keep: number; schedule: "daily" | "hourly" | "off" | "weekly"; time: string; weekday: number };
   "buckets.delete": { ok: boolean };

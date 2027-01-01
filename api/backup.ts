@@ -15,7 +15,7 @@ import { t } from "@contracts/i18n";
 import { backupFailed, backupSucceeded } from "./ops/alerts";
 import { privateFile, runTool } from "./lib/runTool";
 import { END_ACCESS } from "../scripts/lib/end-access.mjs";
-import { ACCOUNTS_IN_DUMP, ACCOUNTS_NOW, accountName, accountsAfter, accountsIn, turnOffSql, type AccountsAfter, type HeldAccount } from "../scripts/lib/restore-accounts.mjs";
+import { ACCOUNTS_IN_DUMP, ACCOUNTS_NOW, accountName, accountsAfter, accountsIn, afterSql, type AccountsAfter, type HeldAccount } from "../scripts/lib/restore-accounts.mjs";
 
 /**
  * Database backups (pg_dump, custom format) into a folder outside the
@@ -211,8 +211,8 @@ export function newerBackupRefused(migrations: readonly MigrationFile[]): string
   );
 }
 
-/** `off`: accounts of the backup turned off in the same transaction (restore-accounts.mjs). */
-export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, file: string, off: readonly HeldAccount[] = []): Promise<void> {
+/** `after`: who is on once it is in, done in the same transaction (restore-accounts.mjs); none for a safety copy put back. */
+export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, file: string, after: AccountsAfter | null = null): Promise<void> {
   return new Promise((resolve, reject) => {
     const restoreBin = process.env.PG_RESTORE_BIN ?? "pg_restore";
     const psqlBin = process.env.PSQL_BIN ?? "psql";
@@ -242,7 +242,7 @@ export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, fil
       // know) is refused, or the server would be left on a schema it can't start on.
       // In the same transaction too: the backup's sessions, devices, keys, tokens and links end.
       // (Schema-qualified: the dump's SQL empties the search path.)
-      if (code === 0) psql.stdin.end(`${END_ACCESS}${turnOffSql(off)}${newerBackupRefused(readMigrations(migrationsFolder()))}`);
+      if (code === 0) psql.stdin.end(`${END_ACCESS}${after ? afterSql(after) : ""}${newerBackupRefused(readMigrations(migrationsFolder()))}`);
       else fail(new Error(err.trim() || t("server.backup.exitedWith", { bin: restoreBin, code: code ?? "?" })));
     });
     psql.on("close", (code) => {
@@ -318,7 +318,7 @@ async function accountsAfterNow(held: readonly HeldAccount[], stayOff: readonly 
 
 /** Names alone: what a page shows. */
 const named = (list: readonly HeldAccount[]) => list.map(accountName);
-const saidOf = (a: AccountsAfter) => ({ keptOff: named(a.off), oldPassword: named(a.oldPassword), ownerAgain: named(a.ownerAgain) });
+const saidOf = (a: AccountsAfter) => ({ keptOff: named(a.off), oldPassword: named(a.oldPassword), ownerAgain: named(a.ownerAgain), providersOff: (a.providers ?? []).filter((p) => !p.on).map((p) => p.name) });
 export type RestoredAccounts = ReturnType<typeof saidOf>;
 /** What the audit keeps of them: ids (a name would outlive its account's erasure), and how many (a long list is cut there; the file copy has it whole). */
 const counted = (list: readonly HeldAccount[]) => ({ count: list.length, ids: list.map((a) => a.id) });
@@ -326,12 +326,12 @@ const auditedOf = (a: AccountsAfter) => ({ keptOff: counted(a.off), ownerAgain: 
 
 /**
  * Before a restore: who stays off after it, whose password is the old one again, who is an owner again.
- * `ask`: this server's data can't say who was turned off since (it isn't the backup's own: a new server),
- * so whoever restores does, among these.
+ * `ask`: those this server's data can't say of (it isn't the backup's own, or is older than they are), so
+ * whoever restores does; `owner`: an owner is on whatever they say.
  */
-export async function restorePreview(name: string): Promise<RestoredAccounts & { ask: { id: number; name: string; owner: boolean }[] | null }> {
+export async function restorePreview(name: string): Promise<RestoredAccounts & { ask: { id: number; name: string; owner: boolean }[] | null; owner: boolean }> {
   const after = await accountsAfterNow(await heldIn(backupFile(name)), null);
-  return { ...saidOf(after), ask: after.refused === "who" ? after.on.map((a) => ({ id: a.id, name: accountName(a), owner: a.owner })) : null };
+  return { ...saidOf(after), ask: after.ask.length ? after.ask.map((a) => ({ id: a.id, name: accountName(a), owner: a.owner })) : null, owner: after.on.some((a) => a.owner && !after.ask.includes(a) && !after.off.includes(a)) };
 }
 
 /**
@@ -394,7 +394,7 @@ export async function restoreBackup(
       const [{ shares }] = await getDb().select({ shares: sql<number>`coalesce(max(${settings.shareLinkGeneration}), 0)`.mapWith(Number) }).from(settings);
       let replaced = false;
       try {
-        await restoreInto(pgTarget(), file, after.off);
+        await restoreInto(pgTarget(), file, after);
         replaced = true;
         // A backup from an older version lacks the newest columns: bring it up to date.
         await migrateDb();

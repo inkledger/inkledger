@@ -1136,6 +1136,7 @@ const PERMISSION_OF: Record<string, Permission> = {
   "backup.offsiteUpdate": "manageServer",
   "backup.offsiteUpload": "runBackups",
   "backup.offsiteList": "runBackups",
+  "backup.offsiteFetch": "restoreBackups",
   "backup.offsiteRestore": "restoreBackups",
   "backup.drill": "runBackups",
   "backup.drillUpdate": "runBackups",

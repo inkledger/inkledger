@@ -57,6 +57,7 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   "backup.restore": { input: () => ({ name: "inkledger-20200101-000000.dump" }) },
   "backup.offsiteUpdate": { input: () => ({ kind: "none", secret: "SECRET-offsite-key" }) },
   "backup.offsiteUpload": { input: () => undefined },
+  "backup.offsiteFetch": { input: () => ({ name: "inkledger-20200101-000000.dump" }) },
   "backup.offsiteRestore": { input: () => ({ name: "inkledger-20200101-000000.dump" }) },
   "backup.drill": { input: () => undefined },
   "backup.drillUpdate": { input: () => ({ weekly: true }) },

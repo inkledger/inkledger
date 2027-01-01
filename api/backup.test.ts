@@ -200,7 +200,7 @@ describe("backups on disk", () => {
     expect(fed.indexOf("DROP SCHEMA public CASCADE")).toBeLessThan(fed.indexOf("-- the dump's SQL"));
     // Before it commits: a backup from a newer build (migrations this one doesn't know) is refused.
     // In the same transaction: no session the backup held is ever valid.
-    expect(fed).toMatch(/-- end of dump\nDO \$\$ [^\n]*DELETE FROM public\.remembered_devices;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.sessions;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.mail_addin_keys;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.invites WHERE used_at IS NULL;[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.agent_keys'\) IS NOT NULL THEN UPDATE public\.agent_keys SET revoked_at[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.scim_tokens'\) IS NOT NULL THEN UPDATE public\.scim_tokens SET revoked_at[^\n]*\nDO \$\$ [^\n]*share_link_generation[^\n]*\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
+    expect(fed).toMatch(/-- end of dump\nDO \$\$ [^\n]*DELETE FROM public\.remembered_devices;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.sessions;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.mail_addin_keys;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.invites WHERE used_at IS NULL;[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.agent_keys'\) IS NOT NULL THEN UPDATE public\.agent_keys SET revoked_at[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.scim_tokens'\) IS NOT NULL THEN UPDATE public\.scim_tokens SET revoked_at[^\n]*\nDO \$\$ [^\n]*share_link_generation[^\n]*\nDO \$\$ [^\n]*SET jit_enabled = 0;[^\n]*\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
     // The oldest of `keep` files: the safety backup must not prune it away.
     expect(fs.existsSync(path.join(DIR, "inkledger-20200102-000000.dump"))).toBe(true);
     await expect(b.restoreBackup("../etc/passwd")).rejects.toThrow(/Invalid backup/);
@@ -372,28 +372,39 @@ describe("backups on disk", () => {
     const turnedOff = () => /UPDATE public\.users SET disabled_at = [^;]* AND id IN \(([^)]*)\);/.exec(fed())?.[1] ?? null;
     let boss: number;
     let ids: Record<string, number>;
+    let corp: number;
     beforeAll(async () => {
       const { q } = await import("./queries/connection");
       fs.writeFileSync(path.join(DIR, NAME), "x");
+      const made = await q<{ id: number }>("INSERT INTO identity_providers (kind, name, disabled_at, created_at) VALUES ('oidc', 'Corp', NULL, 41), ('oidc', 'Old', 5, 42) RETURNING id");
+      corp = made[0].id;
       const rows = await q<{ id: number; username: string }>(
-        "INSERT INTO users (username, display_name, role, password_hash, disabled_at, created_at) VALUES ('ac-boss', 'B', 'admin', 'x', NULL, 11), ('ac-off', 'O', 'member', 'x', 5, 12), ('ac-renamed', 'R', 'member', 'x', 5, 13), ('ac-reset', 'P', 'member', 'new', NULL, 14), ('ac-demoted', 'D', 'member', 'x', NULL, 15), ('ac-same', 'S', 'member', 'x', NULL, 16) RETURNING id, username",
+        "INSERT INTO users (username, display_name, role, password_hash, disabled_at, created_at) VALUES ('ac-boss', 'B', 'admin', 'x', NULL, 11), ('ac-off', 'O', 'member', 'x', 5, 12), ('ac-renamed', 'R', 'member', 'x', 5, 13), ('ac-reset', 'P', 'member', 'new', NULL, 14), ('ac-demoted', 'D', 'member', 'x', NULL, 15), ('ac-same', 'S', 'member', 'x', NULL, 16), ('ac-erased', 'E', 'member', 'x', NULL, 17) RETURNING id, username",
       );
       ids = Object.fromEntries(rows.map((r) => [r.username, r.id]));
       boss = ids["ac-boss"];
+      await q("DELETE FROM users WHERE id = ?", ids["ac-erased"]);
     });
-    afterAll(() => fs.rmSync(path.join(DIR, "users.copy"), { force: true }));
+    afterAll(async () => {
+      fs.rmSync(path.join(DIR, "users.copy"), { force: true });
+      const { q } = await import("./queries/connection");
+      await q("DELETE FROM identity_providers WHERE created_at IN (41, 42)");
+    });
 
     it("turned off, renamed or erased since stays off, in the restore's own transaction; the rest is said", async () => {
       const b = await import("./backup");
-      dumpHolds([boss, "ac-boss", "admin", "x", null, 11], [ids["ac-off"], "ac-off", "member", "x", null, 12], [ids["ac-renamed"], "ac-old-name", "member", "x", null, 13], [ids["ac-reset"], "ac-reset", "member", "old", null, 14], [ids["ac-demoted"], "ac-demoted", "admin", "x", null, 15], [ids["ac-same"], "ac-same", "member", "x", null, 16], [99_999, "ac-erased", "member", "x", null, 17], [99_998, "ac-was-off", "member", "x", 3, 18]);
-      const said = { keptOff: ["ac-off", "ac-old-name", "ac-erased"], oldPassword: ["ac-reset"], ownerAgain: ["ac-demoted"] };
-      expect(await b.restorePreview(NAME)).toEqual({ ...said, ask: null });
+      dumpHolds([boss, "ac-boss", "admin", "x", null, 11], [ids["ac-off"], "ac-off", "member", "x", null, 12], [ids["ac-renamed"], "ac-old-name", "member", "x", null, 13], [ids["ac-reset"], "ac-reset", "member", "old", null, 14], [ids["ac-demoted"], "ac-demoted", "admin", "x", null, 15], [ids["ac-same"], "ac-same", "member", "x", null, 16], [ids["ac-erased"], "ac-erased", "member", "x", null, 17], [99_998, "ac-was-off", "member", "x", 3, 18]);
+      const said = { keptOff: ["ac-off", "ac-old-name", "ac-erased"], oldPassword: ["ac-reset"], ownerAgain: ["ac-demoted"], providersOff: ["Old"] };
+      expect(await b.restorePreview(NAME)).toEqual({ ...said, ask: null, owner: true });
       nextSecond();
       const out = await b.restoreBackup(NAME);
       expect(out.accounts).toEqual(said);
       // The audit keeps ids: a name there would outlive its account's erasure.
-      expect(out.audited).toEqual({ keptOff: { count: 3, ids: [ids["ac-off"], ids["ac-renamed"], 99_999] }, ownerAgain: { count: 1, ids: [ids["ac-demoted"]] } });
-      expect(turnedOff()).toBe([ids["ac-off"], ids["ac-renamed"], 99_999].join(", "));
+      expect(out.audited).toEqual({ keptOff: { count: 3, ids: [ids["ac-off"], ids["ac-renamed"], ids["ac-erased"]] }, ownerAgain: { count: 1, ids: [ids["ac-demoted"]] } });
+      expect(turnedOff()).toBe([ids["ac-off"], ids["ac-renamed"], ids["ac-erased"]].join(", "));
+      // The providers too: only those on now stay on, and none makes accounts by itself.
+      expect(fed()).toMatch(new RegExp(`\\(id, created_at\\) NOT IN \\([^;]*\\(${corp}, 41\\)\\);`));
+      expect(fed()).toContain("UPDATE public.identity_providers SET jit_enabled = 0");
       // Before the commit, after the dump's own rows.
       expect(fed().indexOf("UPDATE public.users SET disabled_at")).toBeGreaterThan(fed().indexOf("-- end of dump"));
       expect(fed().indexOf("UPDATE public.users SET disabled_at")).toBeLessThan(fed().indexOf("committed"));
@@ -407,12 +418,21 @@ describe("backups on disk", () => {
       fs.rmSync(path.join(DIR, "psql-input.sql"), { force: true });
       const before = b.listBackups().length;
       nextSecond();
-      await expect(b.restoreBackup(NAME)).rejects.toMatchObject({ kind: "accounts", message: expect.stringContaining("who was turned off since") as unknown });
+      await expect(b.restoreBackup(NAME)).rejects.toMatchObject({ kind: "accounts", message: expect.stringContaining("was turned off since") as unknown });
       await expect(b.restoreBackup(NAME, { stayOff: [boss] })).rejects.toMatchObject({ kind: "accounts", message: expect.stringContaining("their-boss") as unknown });
       expect([fs.existsSync(path.join(DIR, "psql-input.sql")), b.listBackups().length]).toEqual([false, before]);
       expect((await b.restoreBackup(NAME, { stayOff: [ids["ac-same"]] })).accounts.keptOff).toEqual(["their-ann"]);
       expect(turnedOff()).toBe(String(ids["ac-same"]));
       await b.setBackupSettings({});
+    });
+
+    it("made after the data here (an older backup restored by mistake, now undone): asked of, never called erased", async () => {
+      const b = await import("./backup");
+      dumpHolds([boss, "ac-boss", "admin", "x", null, 11], [ids["ac-off"], "ac-off", "member", "x", null, 12], [99_999, "ac-newer", "member", "x", null, 19]);
+      expect(await b.restorePreview(NAME)).toMatchObject({ keptOff: ["ac-off"], ask: [{ id: 99_999, name: "ac-newer", owner: false }], owner: true });
+      nextSecond();
+      await expect(b.restoreBackup(NAME)).rejects.toMatchObject({ kind: "accounts" });
+      expect((await b.restoreBackup(NAME, { stayOff: [] })).accounts.keptOff).toEqual(["ac-off"]);
     });
 
     it("the backup's only owner turned off since: refused, not left with nobody to turn anyone on", async () => {

@@ -653,6 +653,13 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "backup.offsiteFetch": {
+    "kept": [
+      "data",
+      "name",
+    ],
+    "redacted": 17,
+  },
   "backup.offsiteRestore": {
     "kept": [
       "data",

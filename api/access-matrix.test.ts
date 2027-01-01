@@ -671,6 +671,7 @@ const WRITERS: Record<string, Writer> = {
   "scripts/lib/end-access.mjs remembered_devices": { writes: 1, cases: ["a backup restored"] },
   "scripts/lib/end-access.mjs scim_tokens": { writes: 1, cases: ["a backup restored"] },
   "scripts/lib/end-access.mjs sessions": { writes: 1, cases: ["a backup restored"] },
+  "scripts/lib/restore-accounts.mjs identity_providers": { writes: 2, why: "turns providers off, and making accounts off, alone, as a dump is loaded: scripts/restore-access.ts, on a real one" },
   "scripts/lib/restore-accounts.mjs users": { writes: 2, why: "turns accounts off alone, as a dump is loaded: scripts/restore-access.ts, on a real one" },
   "scripts/lighthouse.mjs invites": { writes: 1, why: "a throwaway server's own database" },
   "scripts/lighthouse.mjs users": { writes: 1, why: "a throwaway server's own database" },
