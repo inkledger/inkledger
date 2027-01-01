@@ -2,9 +2,10 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
-## Unreleased
+## 0.3.9 — 2027-01-01
 
-Who may give what, held to one rule everywhere: in Settings, in a sign-on provider's groups, and through SCIM.
+Who may give what, held to one rule everywhere: in Settings, in a sign-on provider's groups, and through SCIM. And what
+was ended stays ended: after a restore, and when an account is turned on again.
 
 ### Before you update
 - Look at who manages sign-in without being an owner. A provider whose groups or default access give account or

@@ -1,6 +1,6 @@
 [package]
 name = "inkledger"
-version = "0.3.8"
+version = "0.3.9"
 description = "inkledger — Jira time tracker (native shell)"
 edition = "2021"
 
