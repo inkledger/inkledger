@@ -26,6 +26,8 @@ was ended stays ended: after a restore, and when an account is turned on again.
   as well.
 - A team with a lead is deleted only by someone who could take its lead out.
 - Before single sign-on is enforced, the page also names whose Outlook add-in stops, as it did for coding agents.
+- A cluster's restore names whoever was turned off since the dump and is on again, and whose password is the old one
+  again: accounts go back with it.
 - A dump loaded by hand: one more command ends the access it holds (docs/it/runbook-restore.md).
 - An invite link opens its account only while whoever made it could still give what the account holds now.
 - Audit: what a provider's groups give, before and after; the Outlook add-in's key made or revoked; modules installed
