@@ -19,6 +19,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -34,6 +35,7 @@ import { surface } from "@/components/app/surface";
 import { useDirtyClose } from "@/components/app/DirtyClose";
 import { RenameForm } from "@/components/settings/RenameForm";
 import { roleLabel } from "@/components/settings/roleLabel";
+import { personName } from "@/components/settings/personName";
 
 /** Loaded only when an owner opens it. */
 const EraseUser = lazy(() => import("./EraseUser"));
@@ -233,6 +235,7 @@ export function UsersSection() {
   const canExport = (me?.permissions ?? []).includes("exportUserData");
   const canErase = me?.role === "admin" && (me.permissions ?? []).includes("eraseUserData");
   const [erasing, setErasing] = useState<Account | null>(null);
+  const [turningOff, setTurningOff] = useState<Account | null>(null);
   const teams = trpc.teams.list.useQuery(undefined, { enabled: canTeams }).data?.teams ?? null;
   const refresh = () => void utils.users.list.invalidate();
   const [inviting, setInviting] = useState(false);
@@ -386,8 +389,8 @@ export function UsersSection() {
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => setDisabled.mutate({ id: u.id, disabled: !u.disabled })}>
-                    {u.disabled ? t("settings.users.turnOn") : t("settings.users.turnOff")}
+                  <DropdownMenuItem onSelect={() => (u.disabled ? setDisabled.mutate({ id: u.id, disabled: false }) : setTurningOff(u))}>
+                    {u.disabled ? t("settings.users.turnOn") : `${t("settings.users.turnOff")}…`}
                   </DropdownMenuItem>
                   {canExport && (
                     <DropdownMenuItem asChild>
@@ -485,6 +488,19 @@ export function UsersSection() {
       </Dialog>
 
       <HandOver shown={shown} onClose={() => setShown(null)} />
+      <AlertDialog open={turningOff !== null} onOpenChange={o => !o && setTurningOff(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="[overflow-wrap:anywhere]">{t("settings.users.turnOffAsk", { name: turningOff ? personName(turningOff) : "" })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("settings.users.turnOffHint")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction destructive onClick={() => turningOff && setDisabled.mutate({ id: turningOff.id, disabled: true })}>{t("settings.users.turnOff")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {erasing && (
         <Suspense fallback={null}>
           <EraseUser

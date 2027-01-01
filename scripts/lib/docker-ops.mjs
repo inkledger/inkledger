@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
+import { END_ACCESS, LIVE_ACCESS } from "./end-access.mjs";
 
 /** Local time, as the backups already there are named (20261221-093504). */
 export function stamp(d = new Date()) {
@@ -39,11 +40,33 @@ export function recreateDatabase(run, psql) {
 /** docker's arguments for a pg_restore into the inkledger database (--no-acl: a dump of another server's). */
 export const pgRestoreArgs = (container, { noAcl = false } = {}) => ["exec", "-i", container, "pg_restore", "-U", "inkledger", "-d", "inkledger", "--no-owner", ...(noAcl ? ["--no-acl"] : []), "--exit-on-error"];
 
-/** A dump restored into the (empty) inkledger database; throws when pg_restore fails. */
-export function restoreDump(file, container, { noAcl = false, tag = "docker-update", spawn = spawnSync } = {}) {
+/**
+ * The dump as SQL, then what ends the access it holds, in one transaction: a restore stopped half way leaves
+ * an empty database, never one that lets in again whoever was shut out since. A pg_restore that fails closes
+ * the COPY it may have left open, then calls a function there isn't: the transaction fails.
+ */
+const RESTORE_ENDING_ACCESS = String.raw`{
+  pg_restore --no-owner "$@" --exit-on-error --file=- || printf '\n\\.\nSELECT public.pg_restore_failed();\n'
+  printf %s "$END_ACCESS"
+} | psql --no-psqlrc --quiet --output=/dev/null --single-transaction -v ON_ERROR_STOP=1 -U inkledger -d inkledger`;
+
+/** docker's arguments for the same restore when it ends the access the dump holds. */
+export const pgRestoreEndingAccessArgs = (container, { noAcl = false } = {}) => ["exec", "-i", "-e", `END_ACCESS=${END_ACCESS}`, container, "sh", "-c", RESTORE_ENDING_ACCESS, "sh", ...(noAcl ? ["--no-acl"] : [])];
+
+/** What opens an account now (end-access.mjs, LIVE_ACCESS), or null when the database can't say. */
+export function liveAccess(container, { spawn = spawnSync } = {}) {
+  const r = spawn("docker", ["exec", "-i", container, "psql", "--no-psqlrc", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "inkledger", "-At"], { input: LIVE_ACCESS, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  return r.status === 0 ? (r.stdout ?? "").split("\n").filter(Boolean) : null;
+}
+
+/**
+ * A dump restored into the (empty) inkledger database; throws when pg_restore fails. endAccess: the
+ * sessions, keys, tokens and links it holds open nothing (any dump but one made a moment ago).
+ */
+export function restoreDump(file, container, { noAcl = false, endAccess = false, tag = "docker-update", spawn = spawnSync } = {}) {
   const fd = openSync(file, "r");
   try {
-    const r = spawn("docker", pgRestoreArgs(container, { noAcl }), { stdio: [fd, "inherit", "inherit"] });
+    const r = spawn("docker", endAccess ? pgRestoreEndingAccessArgs(container, { noAcl }) : pgRestoreArgs(container, { noAcl }), { stdio: [fd, "inherit", "inherit"] });
     if (r.status !== 0) throw new Error(`${tag}: pg_restore failed (${r.status ?? r.signal})`);
   } finally {
     closeSync(fd);

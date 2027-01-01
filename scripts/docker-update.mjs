@@ -28,7 +28,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { clusterFlag, parseArgs, singleUpdateSteps } from "./docker-cluster-plan.mjs";
-import { dumpTo, newImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
+import { dumpTo, liveAccess, newImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
+import { accessEnded } from "./lib/end-access.mjs";
 import { readApplied, rollbackNeedsRestore } from "./lib/migration-compat.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -109,6 +110,8 @@ async function runnerHealthy(timeoutMs) {
 const migrations = () => readApplied((sql) => spawnSync("docker", ["exec", DB, "psql", "-U", "inkledger", "-d", "inkledger", "-Atc", sql], { cwd: ROOT, encoding: "utf8" }));
 /** This run's dump, if it made one: by its path, as the app's own backups share the folder and the name. */
 let thisRunsDump;
+/** What opened an account when it was made: a rollback lets nobody back in who was shut out since. */
+let accessThen;
 const psql = (sql) => ["exec", DB, "psql", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "postgres", "-c", sql];
 
 // A cluster in this project (its worker, even stopped): the single stack's app would be a second
@@ -183,6 +186,7 @@ for (const step of singleUpdateSteps({ backup: !args.has("--no-backup") })) {
   } else if (step === "dump") {
     try {
       thisRunsDump = backup();
+      if (!dry) accessThen = liveAccess(DB);
     } catch (e) {
       await previousAgain(e instanceof Error ? e.message : String(e));
     }
@@ -229,6 +233,7 @@ if (healthyMs === null || rehearse) {
           "  The app is stopped. To recover: restore a dump made before the update, then start the previous image:",
           `    docker exec ${DB} psql -U inkledger -d postgres -c "DROP DATABASE inkledger WITH (FORCE)" -c "CREATE DATABASE inkledger OWNER inkledger"`,
           `    docker exec -i ${DB} pg_restore -U inkledger -d inkledger --no-owner < <dump>`,
+          `    node scripts/end-access.mjs | docker exec -i ${DB} psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger`,
           `    docker tag ${IMAGE}:prev ${IMAGE}:latest && docker compose -p ${PROJECT} -f ${COMPOSE} up -d --no-deps ${APP_SERVICE}`,
         ].join("\n"),
       );
@@ -237,9 +242,12 @@ if (healthyMs === null || rehearse) {
     // Anything the new version wrote after the dump goes with it (it was unhealthy: little or nothing);
     // the previous one was stopped before the dump, so nothing it wrote is lost.
     console.error(`↩ The new image migrated the database: back to ${dump}`);
+    // Access taken away since the dump (or a database that can't say) stays away: everyone signs in again.
+    const endAccess = accessEnded(accessThen, liveAccess(DB));
+    if (endAccess) console.error("  Access changed since that dump: its sessions, keys, tokens and links end with it, everyone signs in again");
     recreateDatabase(run, psql);
     console.log(`$ docker ${pgRestoreArgs(DB).join(" ")}`);
-    restoreDump(dump, DB);
+    restoreDump(dump, DB, { endAccess });
   }
   console.error(`↩ Back to ${IMAGE}:prev`);
   run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);

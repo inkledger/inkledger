@@ -312,7 +312,12 @@ describe("single sign-on", () => {
     const company = await account({ authSource: "sso", passwordHash: null });
     const [mine, theirs, glass] = [await keyOf(local), await keyOf(company), await keyOf(owner)];
     expect(await mine()).toBe(local.id);
-    expect((await as(owner).sso.list()).agentKeysStopped).toEqual([{ id: local.id, username: local.username, displayName: local.displayName }]);
+    const outlook = await account();
+    for (const u of [outlook, company, owner]) await q("INSERT INTO mail_addin_keys (user_id, key_hash, created_at) VALUES (?, ?, 1)", u.id, `outlook-${u.id}`);
+    const off = await account({ disabledAt: new Date(5) });
+    await q("INSERT INTO mail_addin_keys (user_id, key_hash, created_at) VALUES (?, ?, 1)", off.id, `outlook-${off.id}`);
+    const named = (u: User) => ({ id: u.id, username: u.username, displayName: u.displayName });
+    expect(await as(owner).sso.list()).toMatchObject({ agentKeysStopped: [named(local)], addinKeysStopped: [named(outlook)] });
     await as(owner).sso.setEnforced({ id, enforced: true });
     expect([await mine(), await theirs(), await glass()]).toEqual([null, company.id, owner.id]);
     await as(owner).sso.setEnforced({ id, enforced: false });

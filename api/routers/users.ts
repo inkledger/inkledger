@@ -16,7 +16,7 @@ import {
   can,
   codeOpenersOf,
   createInvite,
-  endKeysOf,
+  endAccessOf,
   grantedOf,
   grantsOf,
   lockOwners,
@@ -33,7 +33,6 @@ import {
   roleByKey,
   roleOf,
   scopedPermissionsOf,
-  signOutEverywhere,
   storedGrants,
   storedPermissions,
   teamsOf,
@@ -409,12 +408,11 @@ export const usersRouter = createRouter({
     const done = await writeAccount(ctx.user, user, false, async (db, me) => {
       // Whoever resets it holds the password: they could sign in and read what it reads.
       await assertMayGiveCode(me, await codeOpenersOf(user, db), db);
-      return db.update(users).set({ passwordHash, mustChangePassword: 1 }).where(asChecked(user, me)).returning({ id: users.id });
+      const out = await db.update(users).set({ passwordHash, mustChangePassword: 1 }).where(asChecked(user, me)).returning({ id: users.id });
+      if (out.length) await endAccessOf(db, user.id);
+      return out;
     });
     if (done.length === 0) throw notAllowed();
-    await signOutEverywhere(user.id);
-    // Agent keys, the Outlook add-in's and links shared by whoever held the account stop too.
-    await endKeysOf(user.id);
     ctx.audit.set({ target: userTarget(user), after: { username: user.username } });
     return { password };
   }),
@@ -483,14 +481,17 @@ export const usersRouter = createRouter({
     const [updated] = await writeAccount(ctx.user, user, input.disabled, async (db, me) => {
       // Turned off is free; on again gives it back what it reads.
       if (!input.disabled) await assertMayGiveCode(me, await codeOpenersOf(user, db), db);
-      return db
+      const [was] = await db.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.id, user.id)).for("update");
+      const out = await db
         .update(users)
         .set({ disabledAt: input.disabled ? new Date() : null })
         .where(asChecked(user, me))
         .returning();
+      // Turned off or on: what opened it before opens it no more. Asked again for what it is already, it changes nothing.
+      if (out.length && (input.disabled || was?.disabledAt)) await endAccessOf(db, user.id);
+      return out;
     });
     if (!updated) throw notAllowed();
-    if (input.disabled) await signOutEverywhere(user.id);
     ctx.audit.set({ target: userTarget(updated), before: { username: user.username, disabled: Boolean(user.disabledAt) }, after: { username: updated.username, disabled: Boolean(updated.disabledAt) } });
     return row(await withAccess(updated), await placesOf(updated.id));
   }),

@@ -14,6 +14,7 @@ import { lastAuditHash, recordRestoreFile, recordSystem } from "./lib/audit";
 import { t } from "@contracts/i18n";
 import { backupFailed, backupSucceeded } from "./ops/alerts";
 import { privateFile, runTool } from "./lib/runTool";
+import { END_ACCESS } from "../scripts/lib/end-access.mjs";
 
 /**
  * Database backups (pg_dump, custom format) into a folder outside the
@@ -209,19 +210,6 @@ export function newerBackupRefused(migrations: readonly MigrationFile[]): string
   );
 }
 
-/**
- * What a backup must not let in again: its sessions, remembered devices, Outlook add-in keys,
- * unused invite links, agent keys and SCIM tokens, whoever was signed out (or revoked one) since. Agent keys and tokens
- * stay listed, as revoked. An older backup may lack the tables that came with a later version.
- */
-const END_ACCESS =
-  "DELETE FROM public.remembered_devices;\nDELETE FROM public.sessions;\n" +
-  "DO $$ BEGIN IF to_regclass('public.mail_addin_keys') IS NOT NULL THEN DELETE FROM public.mail_addin_keys; END IF; END $$;\n" +
-  "DO $$ BEGIN IF to_regclass('public.invites') IS NOT NULL THEN DELETE FROM public.invites WHERE used_at IS NULL; END IF; END $$;\n" +
-  ["agent_keys", "scim_tokens"]
-    .map((table) => `DO $$ BEGIN IF to_regclass('public.${table}') IS NOT NULL THEN UPDATE public.${table} SET revoked_at = (extract(epoch from now()) * 1000)::bigint WHERE revoked_at IS NULL; END IF; END $$;\n`)
-    .join("");
-
 export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, file: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const restoreBin = process.env.PG_RESTORE_BIN ?? "pg_restore";
@@ -250,7 +238,7 @@ export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, fil
     dump.on("close", (code) => {
       // Last, before the commit: a backup from a newer build (migrations this one doesn't
       // know) is refused, or the server would be left on a schema it can't start on.
-      // In the same transaction too: the backup's sessions, devices and keys end.
+      // In the same transaction too: the backup's sessions, devices, keys, tokens and links end.
       // (Schema-qualified: the dump's SQL empties the search path.)
       if (code === 0) psql.stdin.end(`${END_ACCESS}${newerBackupRefused(readMigrations(migrationsFolder()))}`);
       else fail(new Error(err.trim() || t("server.backup.exitedWith", { bin: restoreBin, code: code ?? "?" })));

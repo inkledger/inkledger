@@ -195,7 +195,7 @@ describe("backups on disk", () => {
     expect(fed.indexOf("DROP SCHEMA public CASCADE")).toBeLessThan(fed.indexOf("-- the dump's SQL"));
     // Before it commits: a backup from a newer build (migrations this one doesn't know) is refused.
     // In the same transaction: no session the backup held is ever valid.
-    expect(fed).toMatch(/-- end of dump\nDELETE FROM public\.remembered_devices;\nDELETE FROM public\.sessions;\nDO \$\$ [^\n]*DELETE FROM public\.mail_addin_keys;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.invites WHERE used_at IS NULL;[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.agent_keys'\) IS NOT NULL THEN UPDATE public\.agent_keys SET revoked_at[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.scim_tokens'\) IS NOT NULL THEN UPDATE public\.scim_tokens SET revoked_at[^\n]*\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
+    expect(fed).toMatch(/-- end of dump\nDO \$\$ [^\n]*DELETE FROM public\.remembered_devices;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.sessions;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.mail_addin_keys;[^\n]*\nDO \$\$ [^\n]*DELETE FROM public\.invites WHERE used_at IS NULL;[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.agent_keys'\) IS NOT NULL THEN UPDATE public\.agent_keys SET revoked_at[^\n]*\nDO \$\$ [^\n]*to_regclass\('public\.scim_tokens'\) IS NOT NULL THEN UPDATE public\.scim_tokens SET revoked_at[^\n]*\nDO \$\$ [^\n]*share_link_generation[^\n]*\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
     // The oldest of `keep` files: the safety backup must not prune it away.
     expect(fs.existsSync(path.join(DIR, "inkledger-20200102-000000.dump"))).toBe(true);
     await expect(b.restoreBackup("../etc/passwd")).rejects.toThrow(/Invalid backup/);

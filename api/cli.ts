@@ -40,7 +40,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "@db/schema";
 import * as relations from "@db/relations";
 import { env } from "./lib/env";
-import { endKeysOf, signOutEverywhere, userByUsername } from "./queries/accounts";
+import { endAccessOf, userByUsername } from "./queries/accounts";
 import { releaseClosuresFrom } from "./modules/closures";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { hashPassword, temporaryPassword } from "./lib/password";
@@ -104,12 +104,14 @@ async function resetPassword(username: string | undefined) {
   // The last resort when the identity provider fails: the account keeps password sign-in
   // whatever single sign-on says (local and break-glass); an admin can undo it in Settings.
   const sso = user.authSource !== "local" || (await ssoEnforced());
-  await getDb()
-    .update(users)
-    .set({ passwordHash: await hashPassword(password), mustChangePassword: 1, disabledAt: null, ...(sso ? { authSource: "local", breakGlass: 1 } : {}) })
-    .where(eq(users.id, user.id));
-  await signOutEverywhere(user.id);
-  await endKeysOf(user.id);
+  const passwordHash = await hashPassword(password);
+  await getDb().transaction(async (tx) => {
+    await tx
+      .update(users)
+      .set({ passwordHash, mustChangePassword: 1, disabledAt: null, ...(sso ? { authSource: "local", breakGlass: 1 } : {}) })
+      .where(eq(users.id, user.id));
+    await endAccessOf(tx, user.id);
+  });
   await recordCli("users.resetPassword", { username: user.username }, user.id);
   if (sso) await recordCli("users.setBreakGlass", { username: user.username, breakGlass: true }, user.id);
   if (user.disabledAt) await recordCli("users.setDisabled", { username: user.username, disabled: false }, user.id);

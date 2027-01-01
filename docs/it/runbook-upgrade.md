@@ -55,7 +55,7 @@ An unknown argument stops the script before anything changes: a mistyped mode ne
 When the health gate fails (or with `--rehearse-rollback`), the script prints the last 40 log lines, then:
 
 - If the migration count did not change, it tags `:prev` as `:latest` and starts it again.
-- If the new version migrated the database (or the count can't be read), the previous image would refuse the newer schema. The script stops the app, drops and recreates the database, restores this run's dump, then starts `:prev`. Anything written by the new version after the dump is lost (it was unhealthy, so usually nothing); the previous version was stopped before the dump, so nothing it wrote is lost.
+- If the new version migrated the database (or the count can't be read), the previous image would refuse the newer schema. The script stops the app, drops and recreates the database, restores this run's dump, then starts `:prev`. Anything written by the new version after the dump is lost (it was unhealthy, so usually nothing); the previous version was stopped before the dump, so nothing it wrote is lost. Sessions, keys and tokens come back as they were, unless one of them ended after the dump: then all of them end, as in a [restore](runbook-restore.md), and the script says so.
 - It waits up to 120 seconds for the previous image to be healthy and says so. It always exits with status 1 after a rollback.
 
 Without a dump from this run (`--no-backup`) and with a migrated database, the script stops the app and prints the manual recovery commands instead of claiming a rollback:
@@ -63,6 +63,7 @@ Without a dump from this run (`--no-backup`) and with a migrated database, the s
 ```bash
 docker exec inkledger-db psql -U inkledger -d postgres -c "DROP DATABASE inkledger WITH (FORCE)" -c "CREATE DATABASE inkledger OWNER inkledger"
 docker exec -i inkledger-db pg_restore -U inkledger -d inkledger --no-owner < <dump made before the update>
+node scripts/end-access.mjs | docker exec -i inkledger-db psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger
 docker tag inkledger:prev inkledger:latest && docker compose -p inkledger -f deploy/staging.yml up -d --no-deps inkledger
 ```
 
@@ -109,7 +110,7 @@ The AI runner, when there is one, goes first, in both kinds of update: one that 
 1. The canary, both colours and the worker stop **before** the dump: a write made after the dump (an outbox entry sent to a tracker) would be sent again after a restore.
 2. Dump, then the new worker starts and migrates, then the colour in use starts with the new image; nginx points at it. The canary stays off (its build is behind the schema now) and its server leaves nginx.
 
-**Rollback**: when the stop or the dump failed, the database was not touched: `:prev` starts again as it was (worker, the colour, the canary if it ran). Once the new worker may have migrated: everything stops, this run's dump is restored, `:prev` starts on it (worker, then the colour). Without a dump (`--no-backup`) the script leaves everything stopped and says so: restore a dump made before the update with `--cluster --restore`, after `docker tag inkledger:prev inkledger:latest`.
+**Rollback**: when the stop or the dump failed, the database was not touched: `:prev` starts again as it was (worker, the colour, the canary if it ran). Once the new worker may have migrated: everything stops, this run's dump is restored, `:prev` starts on it (worker, then the colour). Access ended since the dump stays ended, as in the single stack's rollback. Without a dump (`--no-backup`) the script leaves everything stopped and says so: restore a dump made before the update with `--cluster --restore`, after `docker tag inkledger:prev inkledger:latest`.
 
 ### The canary
 
@@ -121,4 +122,4 @@ Turn the canary on only once prod runs 0.3.1 or later: older versions don't know
 
 ### Restore
 
-`INKLEDGER_PROJECT=inkledger pnpm docker:update --cluster --restore <dump>` (or `--yes` in place of the project: a test copy never restores into prod by default) first checks the dump (`pg_restore -l`), then stops every running app process (worker, web, canary, runner; nginx and the database stay), dumps the database as it is (unless `--no-backup`: a wrong dump restored can be undone), restores the dump, then starts the same processes again, the worker first. With nothing running (a stack stopped by hand) it starts the worker and the colour nginx names. Restoring from Settings is refused in the cluster: this is the way.
+`INKLEDGER_PROJECT=inkledger pnpm docker:update --cluster --restore <dump>` (or `--yes` in place of the project: a test copy never restores into prod by default) first checks the dump (`pg_restore -l`), then stops every running app process (worker, web, canary, runner; nginx and the database stay), dumps the database as it is (unless `--no-backup`: a wrong dump restored can be undone), restores the dump, then starts the same processes again, the worker first. The dump and the end of the access it holds are one transaction: every session, remembered device, agent key, Outlook add-in key, SCIM token, shared link and unused invite link in it opens nothing, and a dump that can't be read to its end leaves the database empty, with every process stopped (restore the one just made). Accounts are the dump's: turn off again whoever was turned off since. With nothing running (a stack stopped by hand) it starts the worker and the colour nginx names. Restoring from Settings is refused in the cluster: this is the way.

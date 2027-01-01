@@ -58,7 +58,7 @@ Settings shows them per provider, with copy buttons.
 Create a token in Settings (shown once; only its hash is kept), and give the provider the base URL and the token (Bearer). Tokens are per provider and can be revoked; a revoked token, or one of a provider turned off, gets 401. Calls are rate-limited per token (`RATE_LIMIT_SCIM`).
 
 - `POST /Users` creates an account (no password, the provider's default access). `GET /Users?filter=userName eq "…"` and `externalId eq "…"` find one.
-- `PATCH` (Entra ID's `Replace` with string booleans, Okta's value objects) and `PUT` update it; `active: false` turns it off and **ends its sessions and remembered devices**.
+- `PATCH` (Entra ID's `Replace` with string booleans, Okta's value objects) and `PUT` update it; `active: false` turns it off and **ends its sessions, remembered devices, agent keys, Outlook add-in key and shared links**. `active: true` turns it on again without them: the person signs in and links their agent and Outlook anew.
 - `DELETE` never removes an account: it turns it off (erasure is a separate step).
 - The **last owner can't be turned off**, nor the last break-glass owner while enforcing (400, `mutability`).
 - SCIM sees only the accounts it provisioned: it can't read or change a local account.
@@ -76,7 +76,7 @@ Enforcing a provider means password sign-in is refused for everyone except **bre
 - remembered devices of other accounts don't resume (they go through the provider);
 - invites, invite links, password resets and Jira activation are refused, except for break-glass accounts;
 - enforcement is **refused while no break-glass owner exists**, and the last one can't be turned off or lose the flag while enforcing;
-- agent keys and Outlook add-in keys of accounts with a password stop, as their sessions do, except those of break-glass owners;
+- agent keys and Outlook add-in keys of accounts with a password stop, as their sessions do, except those of break-glass owners (the page names whose, before you confirm);
 - turning the provider off ends enforcement.
 
 **Last resort** (the provider is down and no break-glass password is known): on the server, `node dist/cli.js reset-password <username>` (Docker: `docker exec inkledger node dist/cli.js reset-password <username>`) prints a temporary password and makes the account local and break-glass, so it can sign in whatever enforcement says. Undo the flag in Settings → Users afterwards.

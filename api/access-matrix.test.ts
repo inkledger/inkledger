@@ -3,7 +3,7 @@
 // and not on another is a hole, so each answer is written once and asked of all of them.
 //   1. GIVE, OPEN, TAKE: one answer per thing given and per who gives it, the same whichever way is used.
 //   2. ENDS: each event that takes access away, against each door an account has.
-//   3. WRITERS: every place in api/ that writes those tables. A new one fails here until it is added,
+//   3. WRITERS: every place in api/ and scripts/ that writes those tables. A new one fails here until it is added,
 //      with the case above that proves it or the reason it gives nobody anything.
 // Writes at the same moment are api/routers/memberRace.ts's (a real Postgres); who reads whose data is
 // api/authz-idor.test.ts's.
@@ -511,6 +511,15 @@ const onBoth = async (p: Person, act: (id: number) => Promise<unknown>) => {
   await act(invitedOf.get(p.id) ?? 0);
 };
 
+/** The identity provider sets `active`, one call each. */
+const bySCIM = async (id: number, actives: readonly boolean[]) => {
+  await q("UPDATE users SET scim_managed = 1, scim_user_name = username WHERE id = ?", id);
+  const from = await provider();
+  await q("INSERT INTO user_identities (provider_id, user_id, subject, created_at) VALUES (?, ?, ?, 1)", from, id, `sub-${id}`);
+  const token = await scimToken(from, giver("owner").id);
+  for (const value of actives) if (!(await scim(token, "PATCH", `/Users/${id}`, patch({ op: "replace", path: "active", value }))).done) throw new Error("SCIM refused");
+};
+
 /** What still opens after each event; the SCIM token is the server's, not theirs: what it may do is OPENS' and GIVES'. */
 const ENDS: Record<string, { run: (p: Person) => Promise<unknown>; open: readonly Door[]; why?: string }> = {
   nothing: { run: () => Promise.resolve(), open: everything },
@@ -534,8 +543,24 @@ const ENDS: Record<string, { run: (p: Person) => Promise<unknown>; open: readonl
       await boss().users.setDisabled({ id, disabled: true });
       await boss().users.setDisabled({ id, disabled: false });
     }),
-    open: allBut("a session", "a remembered device"),
-    why: "an account back is as it was: whoever doubts who held it resets the password, which ends the rest",
+    open: ["the password", "a SCIM token they made"],
+    why: "they sign in and make new ones; the token is the server's, and what it may do is asked of them as they are",
+  },
+  "turned on again, its keys still there": {
+    run: (p) => onBoth(p, async (id) => {
+      // Turned off when that left its keys waiting (before 0.3.9), or one made in that moment.
+      await q("UPDATE users SET disabled_at = 5 WHERE id = ?", id);
+      await boss().users.setDisabled({ id, disabled: false });
+    }),
+    open: ["the password", "a SCIM token they made"],
+  },
+  "turned off, then on, by SCIM": { run: (p) => onBoth(p, (id) => bySCIM(id, [false, true])), open: ["the password", "a SCIM token they made"] },
+  "turned on again by SCIM, its keys still there": {
+    run: (p) => onBoth(p, async (id) => {
+      await q("UPDATE users SET disabled_at = 5 WHERE id = ?", id);
+      await bySCIM(id, [true]);
+    }),
+    open: ["the password", "a SCIM token they made"],
   },
   "single sign-on enforced": {
     run: async () => q("UPDATE identity_providers SET enforced = 1 WHERE id = ?", await provider()),
@@ -582,11 +607,11 @@ const WRITERS: Record<string, Writer> = {
   "api/agent/keys.ts agent_keys": { writes: 1, why: "when a key was last used" },
   "api/agent/routes.ts agent_keys": { writes: 1, why: "a key revoking itself" },
   "api/backup.ts agent_keys": { writes: 1, cases: ["a backup restored"] },
-  "api/backup.ts invites": { writes: 2, cases: ["a backup restored"] },
-  "api/backup.ts mail_addin_keys": { writes: 2, cases: ["a backup restored"] },
-  "api/backup.ts remembered_devices": { writes: 3, cases: ["a backup restored"] },
+  "api/backup.ts invites": { writes: 1, cases: ["a backup restored"] },
+  "api/backup.ts mail_addin_keys": { writes: 1, cases: ["a backup restored"] },
+  "api/backup.ts remembered_devices": { writes: 2, cases: ["a backup restored"] },
   "api/backup.ts scim_tokens": { writes: 1, cases: ["a backup restored"] },
-  "api/backup.ts sessions": { writes: 3, cases: ["a backup restored"] },
+  "api/backup.ts sessions": { writes: 2, cases: ["a backup restored"] },
   "api/cli.ts users": { writes: 1, why: "a reset from the server's own shell: api/cli.test.ts" },
   "api/code/access.ts code_repository_access": { writes: 2, why: "who reads a repository: api/code/access.test.ts" },
   "api/code/repos/store.ts code_repository_access": { writes: 1, why: "a repository taken out" },
@@ -602,9 +627,9 @@ const WRITERS: Record<string, Writer> = {
   "api/desk/standIn.ts users": { writes: 1, why: "only tests start it" },
   "api/gdpr/erase.ts users": { writes: 1, cases: ["erased"] },
   "api/mail/addin.ts mail_addin_keys": { writes: 1, why: "when a key was last used" },
-  "api/queries/accounts.ts agent_keys": { writes: 1, cases: ["an admin resets it"] },
-  "api/queries/accounts.ts invites": { writes: 4, cases: ["users.reinvite", "an invite link kept"] },
-  "api/queries/accounts.ts mail_addin_keys": { writes: 1, cases: ["an admin resets it"] },
+  "api/queries/accounts.ts agent_keys": { writes: 1, cases: ["an admin resets it", "turned off, then on", "turned off, then on, by SCIM"] },
+  "api/queries/accounts.ts invites": { writes: 5, cases: ["users.reinvite", "an invite link kept", "turned off, then on"] },
+  "api/queries/accounts.ts mail_addin_keys": { writes: 1, cases: ["an admin resets it", "turned off, then on", "turned off, then on, by SCIM"] },
   "api/queries/accounts.ts remembered_devices": { writes: 2, cases: ["they change their password", "an admin resets it", "turned off"] },
   "api/queries/accounts.ts sessions": { writes: 1, cases: ["they change their password", "an admin resets it", "turned off"] },
   "api/queries/accounts.ts users": { writes: 2, why: "the first owner of a new server; a module given (a seat, not a power)" },
@@ -627,7 +652,7 @@ const WRITERS: Record<string, Writer> = {
   "api/scim/resources.ts team_members": { writes: 2, cases: ["a SCIM group"] },
   "api/scim/resources.ts teams": { writes: 3, why: "a SCIM group's own team: made empty, renamed, removed (api/scim/scim.test.ts)" },
   "api/scim/resources.ts user_identities": { writes: 3, cases: ["an account made through SCIM", "SCIM, another sign-in"] },
-  "api/scim/resources.ts users": { writes: 4, cases: ["an account made through SCIM", "SCIM, on again", "SCIM, turned off"] },
+  "api/scim/resources.ts users": { writes: 4, cases: ["an account made through SCIM", "SCIM, on again", "SCIM, turned off", "turned off, then on, by SCIM"] },
   "api/scim/routes.ts scim_tokens": { writes: 1, why: "when a token was last used" },
   "api/sso/accounts.ts team_members": { writes: 3, cases: ["a new provider's groups", "a provider's groups, emptied"] },
   "api/sso/accounts.ts user_identities": { writes: 3, cases: ["a new provider's groups"] },
@@ -638,22 +663,36 @@ const WRITERS: Record<string, Writer> = {
   "api/work/testFixtures.ts team_members": { writes: 1, why: "only tests load it" },
   "api/work/testFixtures.ts teams": { writes: 1, why: "only tests load it" },
   "api/work/testFixtures.ts users": { writes: 1, why: "only tests load it" },
+  "scripts/cluster-test.mjs users": { writes: 1, why: "a throwaway cluster's own database" },
+  "scripts/lib/end-access.mjs agent_keys": { writes: 1, cases: ["a backup restored"] },
+  "scripts/lib/end-access.mjs invites": { writes: 1, cases: ["a backup restored"] },
+  "scripts/lib/end-access.mjs mail_addin_keys": { writes: 1, cases: ["a backup restored"] },
+  "scripts/lib/end-access.mjs remembered_devices": { writes: 1, cases: ["a backup restored"] },
+  "scripts/lib/end-access.mjs scim_tokens": { writes: 1, cases: ["a backup restored"] },
+  "scripts/lib/end-access.mjs sessions": { writes: 1, cases: ["a backup restored"] },
+  "scripts/lighthouse.mjs invites": { writes: 1, why: "a throwaway server's own database" },
+  "scripts/lighthouse.mjs users": { writes: 1, why: "a throwaway server's own database" },
+  "scripts/pg-import.mjs users": { writes: 1, why: "an older server moved whole, from the database it runs on: not a dump" },
+  "scripts/workspace-ollama-eval.ts users": { writes: 1, why: "a throwaway database in memory" },
 };
 const TABLES_OF_ACCESS = ["users", "teamMembers", "roleAssignments", "roles", "teams", "identityProviders", "userIdentities", "scimTokens", "invites", "mailAddinKeys", "agentKeys", "sessions", "rememberedDevices", "codeRepositoryAccess"];
 
-/** Every write of those tables in api/, by drizzle or in SQL: "file table" and how many. Tests and race proofs aside. */
+/** Every write of those tables in api/ and scripts/, by drizzle or in SQL: "file table" and how many. Tests and race proofs aside. */
 function writersFound(): Record<string, number> {
   const snake = (name: string) => name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
   const drizzle = new RegExp(`\\.(?:insert|update|delete)\\(\\s*(?:schema\\.)?(${TABLES_OF_ACCESS.join("|")})\\s*\\)`, "g");
   const sql = new RegExp(`(?:INSERT INTO|UPDATE|DELETE FROM)\\s+"?(?:public\\.)?"?(${TABLES_OF_ACCESS.map(snake).join("|")})\\b`, "g");
   const found: Record<string, number> = {};
-  for (const entry of fs.readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" })) {
-    const file = entry.split(path.sep).join("/");
-    if (!file.endsWith(".ts") || file.endsWith(".test.ts") || /(?:Race|raceProof)\.ts$/.test(file)) continue;
-    const text = fs.readFileSync(path.join(import.meta.dirname, entry), "utf8");
-    for (const m of [...text.matchAll(drizzle), ...text.matchAll(sql)]) {
-      const key = `api/${file} ${snake(m[1])}`;
-      found[key] = (found[key] ?? 0) + 1;
+  for (const dir of ["api", "scripts"]) {
+    const root = path.join(import.meta.dirname, "..", dir);
+    for (const entry of fs.readdirSync(root, { recursive: true, encoding: "utf8" })) {
+      const file = entry.split(path.sep).join("/");
+      if (!/(?<!\.d)\.m?ts$|\.mjs$/.test(file) || file.endsWith(".test.ts") || /(?:Race|raceProof|restore-access)\.ts$/.test(file)) continue;
+      const text = fs.readFileSync(path.join(root, entry), "utf8");
+      for (const m of [...text.matchAll(drizzle), ...text.matchAll(sql)]) {
+        const key = `${dir}/${file} ${snake(m[1])}`;
+        found[key] = (found[key] ?? 0) + 1;
+      }
     }
   }
   return found;

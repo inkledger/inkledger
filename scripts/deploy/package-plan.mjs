@@ -9,7 +9,9 @@ export const PACKAGE_FILES = [
   "scripts/docker-update.mjs",
   "scripts/docker-cluster.mjs",
   "scripts/docker-cluster-plan.mjs",
+  "scripts/end-access.mjs",
   "scripts/lib/docker-ops.mjs",
+  "scripts/lib/end-access.mjs",
   "scripts/lib/migration-compat.mjs",
 ];
 

@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { pgRestoreArgs, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
+import { recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const COMPOSE = ["compose", "-p", "inkledger", "-f", join(ROOT, "deploy/staging.yml")];
@@ -56,8 +56,9 @@ const fromDev = join(BACKUPS, `dev-${devDb}-${t}.dump`);
 
 function replaceDatabase(dump) {
   recreateDatabase(run, psql);
-  console.log(`$ docker ${pgRestoreArgs(DB, { noAcl: true }).join(" ")} < ${dump}`);
-  if (!dry) restoreDump(dump, DB, { noAcl: true, tag: "docker-from-dev" });
+  // Another database takes this one's place: what opened an account on either opens nothing (end-access.mjs).
+  console.log(`$ docker exec -i ${DB} pg_restore | psql (one transaction, ending the access it holds) < ${dump}`);
+  if (!dry) restoreDump(dump, DB, { noAcl: true, endAccess: true, tag: "docker-from-dev" });
 }
 
 const waitHealthy = async () => (await waitHttpHealthy(HEALTH, 120_000)) !== null;
@@ -105,4 +106,4 @@ try {
   }
   process.exit(1);
 }
-console.log(`✓ inkledger now runs on dev's state (${devDb}) · previous database saved in ${before}`);
+console.log(`✓ inkledger now runs on dev's state (${devDb}) · previous database saved in ${before} · everyone signs in again`);

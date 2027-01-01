@@ -201,12 +201,13 @@ describe("when the add-in's key stops opening", () => {
     expect(await opens(await newKey(person.id))).toBe(200);
   });
 
-  it("endKeysOf ends that account's keys, nobody else's", async () => {
-    const { endKeysOf } = await import("../queries/accounts");
+  it("endAccessOf ends that account's keys, nobody else's", async () => {
+    const { endAccessOf } = await import("../queries/accounts");
+    const { getDb } = await import("../queries/connection");
     const [person, other] = [await account(), await account()];
     const [key, otherKey] = [await newKey(person.id), await newKey(other.id)];
     for (const u of [person, other]) await q("INSERT INTO agent_keys (user_id, label, key_hash, created_at) VALUES (?, 'l', ?, 1)", u.id, `hash-${u.id}`);
-    await endKeysOf(person.id);
+    await getDb().transaction((tx) => endAccessOf(tx, person.id));
     expect([await opens(key), await opens(otherKey)]).toEqual([401, 200]);
     expect(await q("SELECT user_id, revoked_at IS NOT NULL AS revoked FROM agent_keys WHERE user_id IN (?, ?) ORDER BY user_id", person.id, other.id)).toEqual([
       { user_id: person.id, revoked: true },

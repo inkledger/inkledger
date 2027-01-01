@@ -48,7 +48,7 @@ describe("credentials cut off only once confirmed", () => {
   it("a SCIM token is not revoked by the press of Revoke alone", () => {
     const revoke = vi.fn();
     mutations["sso.revokeScimToken"] = { mutate: revoke };
-    queries["sso.list"] = { data: { providers: [{ id: 5, name: "Okta", kind: "oidc", issuer: "", linked: 0, enforced: false, disabled: false, urls: null, scimTokens: [{ id: 9, label: "Okta SCIM", lastUsedAt: null }] }], publicUrl: "https://ikl.example.com", scimBase: null, breakGlassOwners: 1, agentKeysStopped: [] } };
+    queries["sso.list"] = { data: { providers: [{ id: 5, name: "Okta", kind: "oidc", issuer: "", linked: 0, enforced: false, disabled: false, urls: null, scimTokens: [{ id: 9, label: "Okta SCIM", lastUsedAt: null }] }], publicUrl: "https://ikl.example.com", scimBase: null, breakGlassOwners: 1, agentKeysStopped: [], addinKeysStopped: [] } };
     pressables.length = 0;
     renderToString(createElement(MemoryRouter, null, createElement(SsoSection)));
     control(t("settings.sso.revoke")).onClick?.();
@@ -84,18 +84,19 @@ describe("single sign-on enforced", () => {
   const person = (n: number) => ({ id: n, username: `user${n}`, displayName: n === 1 ? "Ann Example" : "" });
   const provider = { id: 5, name: "Okta", kind: "oidc", issuer: "", linked: 0, enforced: false, disabled: false, urls: null, scimTokens: [] };
   /** What a press of Enforce on the first provider sends at once. */
-  const pressed = (agentKeysStopped: unknown[], others: unknown[] = [], label = t("settings.sso.enforce"), over = {}) => {
+  const pressed = (agentKeysStopped: unknown[], others: unknown[] = [], label = t("settings.sso.enforce"), over = {}, addinKeysStopped: unknown[] = []) => {
     const enforce = vi.fn();
     mutations["sso.setEnforced"] = { mutate: enforce };
-    queries["sso.list"] = { data: { providers: [{ ...provider, ...over }, ...others], publicUrl: "https://ikl.example.com", scimBase: null, breakGlassOwners: 1, agentKeysStopped } };
+    queries["sso.list"] = { data: { providers: [{ ...provider, ...over }, ...others], publicUrl: "https://ikl.example.com", scimBase: null, breakGlassOwners: 1, agentKeysStopped, addinKeysStopped } };
     pressables.length = 0;
     renderToString(createElement(MemoryRouter, null, createElement(SsoSection)));
     control(label).onClick?.();
     return enforce.mock.calls;
   };
 
-  it("asks first when someone's agent would stop", () => {
+  it("asks first when someone's agent or Outlook add-in would stop", () => {
     expect(pressed([person(1)])).toEqual([]);
+    expect(pressed([], [], t("settings.sso.enforce"), {}, [person(1)])).toEqual([]);
   });
 
   it("is enforced at once when nobody's would, or they stopped already with another provider", () => {
@@ -111,7 +112,7 @@ describe("single sign-on enforced", () => {
     const [onConfirm, onClose] = [vi.fn(), vi.fn()];
     const drawn = (n: number) => {
       pressables.length = 0;
-      return renderToString(createElement(EnforceSsoDialog, { open: true, people: Array.from({ length: n }, (_, i) => person(i + 1)), onConfirm, onClose }));
+      return renderToString(createElement(EnforceSsoDialog, { open: true, agents: Array.from({ length: n }, (_, i) => person(i + 1)), addins: [], onConfirm, onClose }));
     };
     expect(drawn(1)).toContain("Ann Example");
     const many = drawn(8);
@@ -121,5 +122,17 @@ describe("single sign-on enforced", () => {
     expect(onConfirm).not.toHaveBeenCalled();
     control(t("settings.sso.enforce")).onClick?.();
     expect(onConfirm).toHaveBeenCalledOnce();
+  });
+
+  it("names each list apart, and only what stops", () => {
+    const drawn = (agents: ReturnType<typeof person>[], addins: ReturnType<typeof person>[]) => renderToString(createElement(EnforceSsoDialog, { open: true, agents, addins, onConfirm: vi.fn(), onClose: vi.fn() }));
+    const both = drawn([person(1)], [person(2), person(3)]);
+    expect(both).toContain("coding agent of Ann Example");
+    expect(both).toContain("Outlook add-ins of 2 people");
+    expect(both).toContain("They are user2 and user3.");
+    const outlook = drawn([], [person(1)]);
+    expect(outlook).toContain("Outlook add-in of Ann Example");
+    expect(outlook).not.toContain("coding agent");
+    expect(drawn([person(1)], [])).not.toContain("Outlook");
   });
 });

@@ -1,7 +1,7 @@
 // Accounts in the browser: a new server's first sign-in, and an invite.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeProcedures, start, withApp } from "./harness.mjs";
+import { answered, AXE, fakeProcedures, inLook, start, withApp } from "./harness.mjs";
 
 test("first start: the admin signs in with the default password, must change it, then invites someone who sets their own", () =>
   withApp({ bare: true }, async ({ page, base, context }) => {
@@ -105,4 +105,46 @@ test("an admin renames an account from its menu; anyone renames themself in Acco
     await dialog.waitFor({ state: "detached" });
     await page.getByText("Mario Rossini", { exact: true }).first().waitFor();
     assert.deepEqual(await db.q("SELECT username, display_name FROM users WHERE id = 1"), [{ username: "mrossini", display_name: "Mario Rossini" }]);
+  }));
+
+// What opened the account ends for good, so it is asked first; turning on again gives nothing back and asks nothing.
+test("turning an account off says what ends with it, and does nothing until it is confirmed", () =>
+  withApp({ viewport: { width: 390, height: 844 } }, async ({ page, base, db }) => {
+    const now = Date.now();
+    await db.q("INSERT INTO users (id, username, display_name, created_at) VALUES (2, 'bea', 'Beatrice Longname-Example', ?)", now);
+    await db.q("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (2, 'turned-off-key', 'inkledger app', ?)", now);
+    const state = async () => (await db.q("SELECT u.disabled_at IS NOT NULL AS off, k.revoked_at IS NOT NULL AS revoked FROM users u JOIN agent_keys k ON k.user_id = u.id WHERE u.id = 2"))[0];
+    const choose = async (name) => {
+      await page.getByRole("button", { name: "Actions for Beatrice Longname-Example" }).click();
+      await page.getByRole("menuitem", { name, exact: true }).click();
+    };
+
+    await page.goto(base + "/settings/users");
+    await choose("Turn off…");
+    const dialog = page.getByRole("alertdialog", { name: "Turn off Beatrice Longname-Example?" });
+    await dialog.waitFor();
+    for (const colorScheme of ["light", "dark"]) {
+      await inLook(page, colorScheme);
+      const box = await dialog.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844, JSON.stringify(box));
+      if (process.env.ACCOUNTS_SHOT) await page.screenshot({ path: `${process.env.ACCOUNTS_SHOT}-${colorScheme}.png` });
+      await page.evaluate(AXE);
+      const bad = await page.evaluate(async () => (await axe.run("[role=alertdialog]")).violations.map(v => v.id));
+      assert.deepEqual(bad, [], colorScheme);
+    }
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(await state(), { off: false, revoked: false }, "asked, not done");
+
+    await choose("Turn off…");
+    const off = answered(page, "users.setDisabled");
+    await dialog.getByRole("button", { name: "Turn off", exact: true }).click();
+    await off;
+    assert.deepEqual(await state(), { off: true, revoked: true });
+
+    await dialog.waitFor({ state: "detached" });
+    const on = answered(page, "users.setDisabled");
+    await choose("Turn on");
+    await on;
+    assert.deepEqual(await state(), { off: false, revoked: true }, "on again, its key still revoked");
   }));

@@ -441,28 +441,31 @@ export async function breakGlassOwners(db: Pick<Db, "select"> = getDb()): Promis
   return rows.map((r) => r.id);
 }
 
-/** Every session and remembered device of a user ends (password changed, reset, disabled). */
+/** Every session and remembered device of a user ends (password changed). */
 export async function signOutEverywhere(userId: number, keepSessionId?: string | null) {
+  await getDb().transaction((tx) => signOutIn(tx, userId, keepSessionId));
+}
+
+async function signOutIn(tx: Tx, userId: number, keepSessionId?: string | null): Promise<void> {
   // The account's row locked: a resume under way (which holds it) lands before this or not at all.
-  await getDb().transaction(async (tx) => {
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("update");
-    await tx.delete(rememberedDevices).where(eq(rememberedDevices.userId, userId));
-    // One statement, however many sessions.
-    await tx.delete(sessions).where(and(eq(sessions.userId, userId), ...(keepSessionId ? [ne(sessions.id, keepSessionId)] : [])));
-  });
+  await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for("update");
+  await tx.delete(rememberedDevices).where(eq(rememberedDevices.userId, userId));
+  // One statement, however many sessions.
+  await tx.delete(sessions).where(and(eq(sessions.userId, userId), ...(keepSessionId ? [ne(sessions.id, keepSessionId)] : [])));
 }
 
 /**
- * What opens the account besides a sign-in stops (its password was reset): agent keys, the Outlook
- * add-in's key, links shared so far. Turned off or waiting for a new password, they open nothing already;
- * this is what keeps them from coming back with the account.
+ * Everything that opens the account ends, for good: sessions, remembered devices, agent keys, the Outlook
+ * add-in's key, links shared so far, an invite link not used yet. In the transaction that resets its
+ * password, turns it off or turns it on again (a key made while it was being turned off, or before turning
+ * off ended them, doesn't come back with it): whoever holds the account signs in and makes new ones.
  */
-export async function endKeysOf(userId: number): Promise<void> {
-  await getDb().transaction(async (tx) => {
-    await tx.update(agentKeys).set({ revokedAt: new Date() }).where(and(eq(agentKeys.userId, userId), isNull(agentKeys.revokedAt)));
-    await tx.delete(mailAddinKeys).where(eq(mailAddinKeys.userId, userId));
-    await tx.update(settings).set({ shareLinkGeneration: sql`${settings.shareLinkGeneration} + 1` }).where(eq(settings.userId, userId));
-  });
+export async function endAccessOf(tx: Tx, userId: number): Promise<void> {
+  await signOutIn(tx, userId);
+  await tx.update(agentKeys).set({ revokedAt: new Date() }).where(and(eq(agentKeys.userId, userId), isNull(agentKeys.revokedAt)));
+  await tx.delete(mailAddinKeys).where(eq(mailAddinKeys.userId, userId));
+  await tx.update(settings).set({ shareLinkGeneration: sql`${settings.shareLinkGeneration} + 1` }).where(eq(settings.userId, userId));
+  await tx.delete(invites).where(and(eq(invites.userId, userId), isNull(invites.usedAt)));
 }
 
 /** Remembered devices and invite links past their date: nothing opens with them any more, so they go (with the sessions' purge). */

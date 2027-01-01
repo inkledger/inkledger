@@ -5,7 +5,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
-import { agentKeys, identityProviders, scimTokens, teams, userIdentities, users, type IdentityProvider } from "@db/schema";
+import { agentKeys, identityProviders, mailAddinKeys, scimTokens, teams, userIdentities, users, type IdentityProvider } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { SCIM_BASE, SCIM_TOKEN_PREFIX, SSO_KINDS } from "@contracts/sso";
 import { claimMapSchema, groupMapSchema, ssoAccessSchema, type SsoAccess } from "@contracts/ssoSchemas";
@@ -128,11 +128,16 @@ async function hasAccounts(db: Reader, providerId?: number): Promise<boolean> {
   return Boolean(row);
 }
 
-/** Accounts whose agent keys stop while single sign-on is enforced, as their sessions do (api/agent/keys.ts): said before it is. */
-async function agentKeysStopped() {
-  const keys = getDb().select({ id: agentKeys.userId }).from(agentKeys).where(isNull(agentKeys.revokedAt));
-  const rows = await getDb().select().from(users).where(and(eq(users.authSource, "local"), isNull(users.disabledAt), inArray(users.id, keys))).orderBy(asc(users.id));
-  return rows.filter((u) => !breakGlassOwner(u)).map((u) => ({ id: u.id, username: u.username, displayName: u.displayName }));
+/** Accounts whose keys stop while single sign-on is enforced, as their sessions do: agents' (api/agent/keys.ts), the Outlook add-in's (api/mail/addin.ts). Said before it is. */
+async function keysStopped() {
+  const db = getDb();
+  const agents = db.select({ id: agentKeys.userId }).from(agentKeys).where(isNull(agentKeys.revokedAt));
+  const addins = db.select({ id: mailAddinKeys.userId }).from(mailAddinKeys);
+  const holding = async (keys: typeof agents | typeof addins) => {
+    const rows = await db.select().from(users).where(and(eq(users.authSource, "local"), isNull(users.disabledAt), inArray(users.id, keys))).orderBy(asc(users.id));
+    return rows.filter((u) => !breakGlassOwner(u)).map((u) => ({ id: u.id, username: u.username, displayName: u.displayName }));
+  };
+  return { agentKeysStopped: await holding(agents), addinKeysStopped: await holding(addins) };
 }
 
 const values = (p: ProviderInput) => ({
@@ -213,7 +218,7 @@ export const ssoRouter = createRouter({
       publicUrl: env.publicUrl,
       scimBase: env.publicUrl ? `${env.publicUrl.replace(/\/+$/, "")}${SCIM_BASE}` : null,
       breakGlassOwners: (await breakGlassOwners()).length,
-      agentKeysStopped: await agentKeysStopped(),
+      ...(await keysStopped()),
     };
   }),
 

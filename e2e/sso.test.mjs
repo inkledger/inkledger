@@ -94,20 +94,24 @@ test("single sign-on: a failed sign-in comes back to the login page and says why
   }
 });
 
-test("single sign-on: enforcing it says first whose coding agents stop, and does nothing until it is confirmed", () =>
+test("single sign-on: enforcing it says first whose coding agents and Outlook add-ins stop, and does nothing until it is confirmed", () =>
   withApp({ viewport: { width: 390, height: 844 }, env: ({ base }) => ({ PUBLIC_URL: base, PROVIDERS_READ_ONLY: "1" }) }, async ({ page, base, db }) => {
     const now = Date.now();
     await db.q("UPDATE users SET break_glass = 1, password_hash = 'x' WHERE id = 1");
     const [{ id }] = await db.q("INSERT INTO identity_providers (kind, name, issuer, client_id, jit_enabled, created_at) VALUES ('oidc', 'Corp IdP', 'https://idp.example.test', 'inkledger-e2e', 1, ?) RETURNING id", now);
     const [{ id: bea }] = await db.q("INSERT INTO users (username, role, display_name, created_at) VALUES ('bea', 'member', 'Beatrice Longname-Example', ?) RETURNING id", now);
     await db.q("INSERT INTO agent_keys (user_id, key_hash, label, scopes, created_at) VALUES (?, 'sso-stops-key', 'inkledger app · Test Mac', '[\"read\"]', ?)", bea, now);
+    const [{ id: cleo }] = await db.q("INSERT INTO users (username, role, display_name, created_at) VALUES ('cleo', 'member', 'Cleo Example', ?) RETURNING id", now);
+    for (const who of [bea, cleo]) await db.q("INSERT INTO mail_addin_keys (user_id, key_hash, created_at) VALUES (?, ?, ?)", who, `sso-stops-outlook-${who}`, now);
     const enforced = async () => (await db.q("SELECT enforced FROM identity_providers WHERE id = ?", id))[0].enforced;
 
     await page.goto(base + "/settings/sso");
     const enforce = page.getByRole("button", { name: "Enforce", exact: true });
     await enforce.click();
     const dialog = page.getByRole("alertdialog");
-    await dialog.getByText(/Beatrice Longname-Example/).waitFor();
+    await dialog.getByText("The coding agent of Beatrice Longname-Example, who has a password account").waitFor();
+    await dialog.getByText("The Outlook add-ins of 2 people").waitFor();
+    await dialog.getByText("They are Beatrice Longname-Example and Cleo Example.").waitFor();
     for (const colorScheme of ["light", "dark"]) {
       await inLook(page, colorScheme);
       const box = await dialog.boundingBox();

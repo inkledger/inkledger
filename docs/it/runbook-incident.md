@@ -4,8 +4,8 @@ Steps for a compromised or misused account, or a leaked secret. Each action is r
 
 ## 1. Contain an account
 
-1. Settings → Users → the account → **Turn off**. The account cannot sign in and its sessions and remembered devices end at once (an admin can disable accounts; managers cannot disable admins).
-2. To keep the account but end its access: **Reset password**. The old password stops working, the account is signed out everywhere and must choose a new one.
+1. Settings → Users → the account → **Turn off**. The account cannot sign in and its sessions, remembered devices, agent keys, Outlook add-in key, shared links and unused invite link end at once (an admin can disable accounts; managers cannot disable admins). Turned on again, it gets none of them back: the person signs in and makes new ones. SCIM tokens it made stay listed under their provider and give no more than the account may: revoke them in Settings → Single sign-on.
+2. To keep the account but end its access: **Reset password**. The old password stops working, the same things end as when it is turned off, and the account must choose a new one.
 3. If every admin is locked out: `docker exec <app-container> node dist/cli.js reset-password <username>`.
 4. Tracker side: revoke the user's tokens in the tracker itself, and reconnect with new credentials. Nothing in inkledger can revoke a token the tracker issued.
 

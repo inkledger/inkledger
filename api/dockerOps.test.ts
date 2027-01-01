@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Spawn, SpawnCall } from "../scripts/lib/docker-ops.mjs";
-import { dumpTo, newImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "../scripts/lib/docker-ops.mjs";
+import { END_ACCESS, LIVE_ACCESS, accessEnded } from "../scripts/lib/end-access.mjs";
+import { dumpTo, liveAccess, newImages, pgRestoreArgs, pgRestoreEndingAccessArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "../scripts/lib/docker-ops.mjs";
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -80,6 +81,37 @@ describe("docker-ops", () => {
     expect(acl.calls[0]?.args).toEqual(pgRestoreArgs("inkledger-db", { noAcl: true }));
     expect(() => restoreDump(file, "abc123", { tag: "docker-from-dev", spawn: recorder(() => ({ status: 2 })).spawn })).toThrow("docker-from-dev: pg_restore failed (2)");
     expect(() => restoreDump(file, "abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toThrow("docker-update: pg_restore failed (1)");
+  });
+
+  // What the SQL does to a real dump: scripts/restore-access.ts.
+  it("restore ending access: the dump as SQL and END_ACCESS in one transaction, in the database's container", () => {
+    const file = path.join(tmp(), "in.dump");
+    writeFileSync(file, "PGDMP");
+    const ended = recorder();
+    restoreDump(file, "abc123", { endAccess: true, spawn: ended.spawn });
+    restoreDump(file, "abc123", { endAccess: true, noAcl: true, spawn: ended.spawn });
+    expect(ended.calls.map((c) => c.args)).toEqual([pgRestoreEndingAccessArgs("abc123"), pgRestoreEndingAccessArgs("abc123", { noAcl: true })]);
+    const args = pgRestoreEndingAccessArgs("abc123");
+    expect(args.slice(0, 5)).toEqual(["exec", "-i", "-e", `END_ACCESS=${END_ACCESS}`, "abc123"]);
+    expect(args.join("\n")).toContain("--single-transaction");
+    expect(pgRestoreEndingAccessArgs("abc123", { noAcl: true }).at(-1)).toBe("--no-acl");
+    expect(() => restoreDump(file, "abc123", { endAccess: true, spawn: recorder(() => ({ status: 3 })).spawn })).toThrow("docker-update: pg_restore failed (3)");
+  });
+
+  it("liveAccess: a line for each thing that opens an account; null when the database can't say", () => {
+    const some = recorder(() => ({ status: 0, stdout: "sessions a\nagent_keys b\n" }));
+    expect(liveAccess("abc123", { spawn: some.spawn })).toEqual(["sessions a", "agent_keys b"]);
+    expect(some.calls[0]?.opts.input).toBe(LIVE_ACCESS);
+    expect(liveAccess("abc123", { spawn: recorder(() => ({ status: 0, stdout: "" })).spawn })).toEqual([]);
+    expect(liveAccess("abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toBeNull();
+  });
+
+  it("accessEnded: when something that opened no longer does, or nobody can say; what opened since doesn't count", () => {
+    expect(accessEnded(["a", "b"], ["b", "a", "new"])).toBe(false);
+    expect(accessEnded([], ["new"])).toBe(false);
+    expect(accessEnded(["a", "b"], ["a"])).toBe(true);
+    expect(accessEnded(null, [])).toBe(true);
+    expect(accessEnded([], null)).toBe(true);
   });
 
   it("newImages: build (with the caller's build args) or pull and retag, the runner's after the app's", () => {

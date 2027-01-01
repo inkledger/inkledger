@@ -1,7 +1,7 @@
 // Agent keys (docs/work/agent-mcp.md): a key the native app keeps in the Keychain, one per
 // server it links, so an agent can read the user's issues through /api/agent/v1 and, when the
 // user allowed it when linking, write their issue work (scope work:write). Only its hash is kept. A key opens nothing once revoked, once its account is turned off, or while
-// the account must set a new password (an admin's reset revokes them all: endKeysOf, api/queries/accounts.ts).
+// the account must set a new password (an admin's reset revokes them all: endAccessOf, api/queries/accounts.ts).
 import { randomBytes } from "node:crypto";
 import { and, eq, isNull, lt, or } from "drizzle-orm";
 import { agentKeys, users, type User } from "@db/schema";

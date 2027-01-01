@@ -359,9 +359,11 @@ export function SsoSection() {
 
   if (list.isPending) return <Skeleton className="m-6 h-48" />;
   if (list.error) return <ErrorState message={errorText(list.error)} onRetry={() => list.refetch()} />;
-  const { providers, publicUrl, scimBase, breakGlassOwners, agentKeysStopped } = list.data;
-  // Whose agents enforcing stops: nobody's more while another provider is enforced already.
-  const losesAgent = providers.some(p => p.enforced && !p.disabled) ? [] : agentKeysStopped;
+  const { providers, publicUrl, scimBase, breakGlassOwners, agentKeysStopped, addinKeysStopped } = list.data;
+  // Whose agents and Outlook add-ins enforcing stops: nobody's more while another provider is enforced already.
+  const stopped = providers.some(p => p.enforced && !p.disabled);
+  const stops = { agents: stopped ? [] : agentKeysStopped, addins: stopped ? [] : addinKeysStopped };
+  const asksFirst = stops.agents.length + stops.addins.length > 0;
   const roleList: Role[] = roles.data ?? [];
   // "Last used" as of when the list was read.
   const now = list.dataUpdatedAt;
@@ -465,7 +467,7 @@ export function SsoSection() {
                   <p className="text-caption text-muted-foreground">{t("settings.sso.enforceHint")}</p>
                   <p className="text-caption text-muted-foreground">{breakGlassOwners > 0 ? t("settings.sso.breakGlassCount", { count: breakGlassOwners }) : t("settings.sso.breakGlassNone")}</p>
                   <div className="flex flex-wrap gap-2">
-                    <Button variant={p.enforced ? "outline" : "default"} size="sm" disabled={p.disabled || setEnforced.isPending || (!p.enforced && breakGlassOwners === 0)} onClick={() => (!p.enforced && losesAgent.length > 0 ? setEnforcing(p.id) : setEnforced.mutate({ id: p.id, enforced: !p.enforced }))}>
+                    <Button variant={p.enforced ? "outline" : "default"} size="sm" disabled={p.disabled || setEnforced.isPending || (!p.enforced && breakGlassOwners === 0)} onClick={() => (!p.enforced && asksFirst ? setEnforcing(p.id) : setEnforced.mutate({ id: p.id, enforced: !p.enforced }))}>
                       {p.enforced ? t("settings.sso.stopEnforcing") : t("settings.sso.enforce")}
                     </Button>
                     {breakGlassOwners === 0 && me && (
@@ -525,7 +527,7 @@ export function SsoSection() {
 
       {editing && <ProviderDialog key={editing === "new" ? "new" : editing.id} provider={editing === "new" ? null : editing} roles={roleList} onClose={() => setEditing(null)} />}
 
-      <EnforceSsoDialog open={enforcing !== null} people={losesAgent} onConfirm={() => enforcing !== null && setEnforced.mutate({ id: enforcing, enforced: true })} onClose={() => setEnforcing(null)} />
+      <EnforceSsoDialog open={enforcing !== null} {...stops} onConfirm={() => enforcing !== null && setEnforced.mutate({ id: enforcing, enforced: true })} onClose={() => setEnforcing(null)} />
 
       <Dialog open={token !== null} onOpenChange={o => !o && setToken(null)}>
         <DialogContent>

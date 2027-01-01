@@ -15,12 +15,17 @@ Who may give what, held to one rule everywhere: in Settings, in a sign-on provid
   an account with powers, now answers 403. Make a new token with an owner.
 - While single sign-on is enforced, the Outlook add-in's keys of password accounts stop, as agent keys do.
 - Restoring a backup now revokes every agent key and SCIM token in it, and its unused invite links stop: agents are
-  linked again from the desktop app, an owner makes new SCIM tokens, and whoever was invited gets a new link.
+  linked again from the desktop app, an owner makes new SCIM tokens, and whoever was invited gets a new link. A
+  cluster's restore (`--cluster --restore`) does the same, and signs everyone out as the app's does.
+- Turning an account off, in Settings or through SCIM, now ends its agent keys, its Outlook add-in's key and its shared
+  links for good. Turned on again, accounts turned off before this update included, they link them anew.
 
 ### Changed
 - Resetting a password also ends the Outlook add-in's key, from the command line too, where links shared so far end
   as well.
 - A team with a lead is deleted only by someone who could take its lead out.
+- Before single sign-on is enforced, the page also names whose Outlook add-in stops, as it did for coding agents.
+- A dump loaded by hand: one more command ends the access it holds (docs/it/runbook-restore.md).
 - An invite link opens its account only while whoever made it could still give what the account holds now.
 - Audit: what a provider's groups give, before and after; the Outlook add-in's key made or revoked; modules installed
   from a file; refused downloads of backups and of the log.

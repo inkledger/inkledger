@@ -14,7 +14,7 @@ Restoring replaces the whole database with the contents of a backup file: accoun
 1. Settings → Backup → the file → **Restore**, and confirm.
 2. The server finishes syncs under way, then **takes a safety backup of the current data first** (a new file in the same list; its name is shown when the restore ends).
 3. The database is emptied and the backup loaded in a single transaction: if anything fails, nothing changes. If it fails after the data was replaced, the safety backup is put back automatically; the error names it.
-4. The sessions, remembered devices, Outlook add-in keys and unused invite links in the backup are removed in the same transaction, and its agent keys and SCIM tokens are revoked: one revoked since the backup must not come back with it. Everyone signs in again, whoever uses the add-in makes a new key in Settings → Outlook, whoever uses a coding agent links it again from the desktop app, an owner makes a new SCIM token for each provider (Settings → Single sign-on), and whoever was invited and hasn't come in yet gets a new link. The admin who restored stays signed in when their account exists in the backup.
+4. The sessions, remembered devices, Outlook add-in keys and unused invite links in the backup are removed in the same transaction, and its agent keys and SCIM tokens are revoked: one revoked since the backup must not come back with it. Everyone signs in again, whoever uses the add-in makes a new key in Settings → Outlook, whoever uses a coding agent links it again from the desktop app, an owner makes a new SCIM token for each provider (Settings → Single sign-on), and whoever was invited and hasn't come in yet gets a new link. The admin who restored stays signed in when their account exists in the backup. Accounts, passwords and permissions are the backup's: **turn off again whoever was turned off since**, and reset again any password reset because someone else knew it.
 5. The audit log is the backup's. The file copy in `AUDIT_DIR` records the restore before and after, and the first event afterwards, `restore.completed`, carries the hash of the last event before it ([audit.md](audit.md)).
 
 ### A newer backup is refused
@@ -49,7 +49,13 @@ Settings → Backup → Restore drill restores the newest backup into a scratch 
 
 ## Without the app
 
-If the server cannot start, restore with `pg_restore` into an empty database of the same Postgres major version, using the same environment file and keys, then start the server (it applies any migrations it needs).
+On a cluster, `pnpm docker:update --cluster --restore <dump>` does it ([runbook-upgrade.md](runbook-upgrade.md#restore)), and ends the access the dump holds as the app does.
+
+If the server cannot start, restore by hand into an empty database of the same Postgres major version, using the same environment file and keys:
+
+1. Load the dump: `docker exec -i <db-container> pg_restore -U inkledger -d inkledger --no-owner --exit-on-error < <dump>`.
+2. **Before starting the server**, end the access the dump holds, from a checkout or a release package: `node scripts/end-access.mjs | docker exec -i <db-container> psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger`. Skipped, a session, a key, a token or an invite link revoked since the dump works again.
+3. Start the server (it applies any migrations it needs), then turn off again whoever was turned off since the dump.
 
 ## Verify afterwards
 

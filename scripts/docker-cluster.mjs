@@ -18,7 +18,8 @@ import { spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { canarySwitchNote, colourOf, otherColour, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
-import { dumpTo, newImages as buildImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump as restoreDumpInto, stamp } from "./lib/docker-ops.mjs";
+import { dumpTo, liveAccess, newImages as buildImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump as restoreDumpInto, stamp } from "./lib/docker-ops.mjs";
+import { accessEnded } from "./lib/end-access.mjs";
 
 const WORKER = "inkledger-worker";
 const CANARY = "inkledger-canary";
@@ -224,12 +225,16 @@ export async function main(cfg) {
     return file;
   }
 
-  /** The database replaced by a dump. Every app process must be stopped. */
-  function restoreDump(file) {
+  /**
+   * The database replaced by a dump. Every app process must be stopped. endAccess: what opened an
+   * account in it opens nothing any more (everyone signs in again, makes new keys and tokens).
+   */
+  function restoreDump(file, { endAccess }) {
+    if (endAccess) console.log("  Its sessions, keys, tokens and links end with it: everyone signs in again");
     recreateDatabase(run, psql);
     console.log(`$ docker ${pgRestoreArgs("<db>").join(" ")} < ${file}`);
     if (dry) return;
-    restoreDumpInto(file, dbContainer());
+    restoreDumpInto(file, dbContainer(), { endAccess });
   }
 
   // ── nginx ────────────────────────────────────────────────────────────────
@@ -387,7 +392,8 @@ export async function main(cfg) {
     if (running.length) stop(...running);
     // What the database holds now, kept: a wrong dump restored can be undone.
     const safety = dump();
-    restoreDump(file);
+    // Whoever was shut out since that dump was made stays out.
+    restoreDump(file, { endAccess: true });
     if (opts.stayStopped) {
       console.log(`✓ Restored ${file}${safety ? ` (the database before it: ${safety})` : ""}; every app process stays stopped`);
       return;
@@ -500,11 +506,14 @@ export async function main(cfg) {
     const canaryWasOn = containersOf(CANARY).length > 0;
     /** @type {string | undefined} */
     let file;
+    /** What opened an account when it was made. @type {string[] | null} */
+    let accessThen = null;
     let migrating = false;
     let failure = "";
     try {
       stop(CANARY, ...colours, WORKER);
       file = dump();
+      if (file && !dry) accessThen = liveAccess(dbContainer());
       // From here the new worker may have migrated: a failure restores the dump.
       migrating = true;
       up(WORKER);
@@ -546,7 +555,8 @@ export async function main(cfg) {
           ].join("\n"),
         );
       }
-      restoreDump(file);
+      // Access taken away since the dump (or a database that can't say) stays away.
+      restoreDump(file, { endAccess: accessEnded(accessThen, liveAccess(dbContainer())) });
       if (!previous) fail("✗ No previous image to go back to: the database is as it was before the update, every app process is stopped.");
       // The canary stays off (it was stopped): its server leaves nginx, else :8443 answers 502.
       canaryOff();
