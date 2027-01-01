@@ -67,6 +67,8 @@ jobs:
       - name: Install ripgrep
         run: command -v rg || { sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ripgrep; }
       - run: pnpm test
+      # What only a real Postgres shows (scripts/races.mjs), on the same one as on a developer's machine.
+      - run: pnpm test:db && pnpm test:races
       - run: pnpm build
       - run: pnpm test:smoke
 

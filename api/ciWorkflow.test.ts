@@ -1,5 +1,5 @@
 // .github/workflows/ci.yml and scripts/ci-local.mjs: what runs when, and what the two share.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -33,6 +33,15 @@ describe("the CI workflow", () => {
       expect(step).toMatch(/cache-to: type=gha,scope=runner,mode=max/);
       expect(step).toMatch(/type=gha,scope=runner\n/);
     }
+  });
+
+  it("every proof on a real Postgres runs in CI and in ci:local, from one list", () => {
+    const list = readFileSync(path.join(root, "scripts/races.mjs"), "utf8");
+    const proofs = ["api", "scripts"].flatMap((dir) => readdirSync(path.join(root, dir), { recursive: true, encoding: "utf8" }).map((f) => `${dir}/${f.replaceAll(path.sep, "/")}`)).filter((f) => /(Race|raceProof|-race)\.(ts|mjs)$/.test(f));
+    expect(proofs).toHaveLength(4);
+    for (const proof of proofs) expect(list, proof).toContain(`"${proof}"`);
+    expect(jobs.get("check")).toMatch(/\n {6}- run: pnpm test:db && pnpm test:races\n/);
+    expect(ciLocal).toContain('["pnpm", ["test:races"]]');
   });
 
   it("CI's container checks and ci:local's are one script", () => {
