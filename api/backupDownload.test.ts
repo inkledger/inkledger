@@ -104,4 +104,20 @@ describe("downloading a backup", () => {
     expect((await get(cookie, "../.env")).status).toBe(404);
     expect((await get(cookie, "inkledger-20990101-000000.dump")).status).toBe(404);
   });
+
+  it("a download refused to someone signed in is recorded once; one by nobody isn't", async () => {
+    const { flushAudit } = await import("./lib/audit");
+    const events = async () => {
+      await flushAudit();
+      return q<{ id: number; outcome: string }>("SELECT id, outcome FROM audit_events WHERE action = 'backup.download' ORDER BY id");
+    };
+    const before = (await events()).length;
+    const added = async () => (await events()).slice(before).map((e) => e.outcome);
+    expect((await get("nope=1")).status).toBe(401);
+    expect(await added()).toEqual([]);
+    expect((await get(await signedIn({ role: "it-admin" }))).status).toBe(403);
+    expect(await added()).toEqual(["denied"]);
+    expect((await get(await signedIn({ permissions: ["downloadBackups"] }))).status).toBe(200);
+    expect(await added()).toEqual(["denied", "ok"]);
+  });
 });

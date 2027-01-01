@@ -6,7 +6,8 @@ import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { z } from "zod";
 import { CODE_CALLS, leaveCode, moreCode, readCode, sourcesOf, ticketSchema } from "../code";
-import { AGENT_BASE, answer, asOwner, badBody, badInput, bodyOf } from "./http";
+import { AGENT_BASE, answer, asOwner, badBody, badInput, badKey, bodyOf, type C } from "./http";
+import { agentKeyUser } from "./keys";
 
 /** What the app holds from the conversation (src-tauri/src/code_reading.rs) goes with each call. */
 const readBody = z.strictObject({
@@ -18,6 +19,9 @@ const readBody = z.strictObject({
 });
 const moreBody = z.strictObject({ ticket: ticketSchema, part: z.number().int().min(1).max(100_000) });
 const leaveBody = z.strictObject({ ticket: ticketSchema });
+
+/** An answer that took a while, given only if the key still opens: one revoked meanwhile gets nothing of it. */
+const whileOpen = async (c: C, data: unknown): Promise<Response> => ((await agentKeyUser(c.req.header("authorization"))) ? answer(c, data) : badKey(c));
 
 export function registerAgentCodeRoutes(app: Hono<{ Bindings: HttpBindings }>): void {
   /** The repositories the user's agents may read here, each at which commit; `reason`: why not, when they can't. */
@@ -32,7 +36,7 @@ export function registerAgentCodeRoutes(app: Hono<{ Bindings: HttpBindings }>): 
       if (!p.success) return badInput(c, p.error);
       const gone = c.req.raw.signal;
       try {
-        return answer(c, await readCode(user, p.data, gone));
+        return await whileOpen(c, await readCode(user, p.data, gone));
       } catch (e) {
         // They left, and the runner was told: nobody reads this.
         if (gone.aborted) return c.body(null, 408);
@@ -48,7 +52,7 @@ export function registerAgentCodeRoutes(app: Hono<{ Bindings: HttpBindings }>): 
       if (!body) return badBody(c);
       const p = moreBody.safeParse(body);
       if (!p.success) return badInput(c, p.error);
-      return answer(c, await moreCode(user, p.data));
+      return await whileOpen(c, await moreCode(user, p.data));
     }),
   );
 

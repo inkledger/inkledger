@@ -158,3 +158,94 @@ describe("the Outlook add-in's routes", () => {
     expect(await keys(pane())).toEqual(["APP-1", "OTH-1"]);
   });
 });
+
+describe("when the add-in's key stops opening", () => {
+  const q: typeof import("../queries/connection").q = async (text, ...params) => (await import("../queries/connection")).q(text, ...params);
+  let app: typeof import("../boot").default;
+  let n = 0;
+
+  const account = async (extra: Partial<typeof import("@db/schema").users.$inferInsert> = {}) => {
+    const { getDb } = await import("../queries/connection");
+    const { users } = await import("@db/schema");
+    const username = `keyed${++n}`;
+    const [u] = await getDb().insert(users).values({ username, displayName: username, passwordHash: "x", ...extra }).returning();
+    return u;
+  };
+  /** The app's procedures, as this account is stored now. */
+  const as = async (id: number) => {
+    const { appRouter } = await import("../router");
+    const { getDb } = await import("../queries/connection");
+    const { users } = await import("@db/schema");
+    const { eq } = await import("drizzle-orm");
+    const [user] = await getDb().select().from(users).where(eq(users.id, id));
+    return appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user, sessionId: null });
+  };
+  const newKey = async (id: number) => (await (await as(id)).mails.newAddinKey()).key;
+  const opens = async (key: string) => (await app.request("http://localhost/api/outlook/me", { headers: { authorization: `Bearer ${key}` } })).status;
+  const keysOf = (id: number) => q("SELECT 1 AS one FROM mail_addin_keys WHERE user_id = ?", id);
+
+  beforeAll(async () => {
+    app = (await import("../boot")).default;
+  });
+
+  it("an admin's password reset ends it, also once the person has a new password", async () => {
+    const owner = await account({ role: "admin" });
+    const [person, other] = [await account(), await account()];
+    const [key, otherKey] = [await newKey(person.id), await newKey(other.id)];
+    expect(await opens(key)).toBe(200);
+    const { password } = await (await as(owner.id)).users.resetPassword({ id: person.id });
+    await (await as(person.id)).auth.changePassword({ current: password, next: "a password of their own" });
+    expect(await opens(key)).toBe(401);
+    expect(await keysOf(person.id)).toEqual([]);
+    expect(await opens(otherKey)).toBe(200);
+    expect(await opens(await newKey(person.id))).toBe(200);
+  });
+
+  it("endKeysOf ends that account's keys, nobody else's", async () => {
+    const { endKeysOf } = await import("../queries/accounts");
+    const [person, other] = [await account(), await account()];
+    const [key, otherKey] = [await newKey(person.id), await newKey(other.id)];
+    for (const u of [person, other]) await q("INSERT INTO agent_keys (user_id, label, key_hash, created_at) VALUES (?, 'l', ?, 1)", u.id, `hash-${u.id}`);
+    await endKeysOf(person.id);
+    expect([await opens(key), await opens(otherKey)]).toEqual([401, 200]);
+    expect(await q("SELECT user_id, revoked_at IS NOT NULL AS revoked FROM agent_keys WHERE user_id IN (?, ?) ORDER BY user_id", person.id, other.id)).toEqual([
+      { user_id: person.id, revoked: true },
+      { user_id: other.id, revoked: false },
+    ]);
+  });
+
+  it("while single sign-on is enforced a local account's key is refused; a break-glass owner's still opens", async () => {
+    const owner = await account({ role: "admin", breakGlass: 1 });
+    const local = await account();
+    const [mine, theirs] = [await newKey(owner.id), await newKey(local.id)];
+    const [{ id }] = await q<{ id: number }>("INSERT INTO identity_providers (kind, name, issuer, client_id, created_at) VALUES ('oidc', 'Corp', 'https://idp.example', 'c', 1) RETURNING id");
+    await (await as(owner.id)).sso.setEnforced({ id, enforced: true });
+    try {
+      expect([await opens(theirs), await opens(mine)]).toEqual([401, 200]);
+    } finally {
+      await (await as(owner.id)).sso.setEnforced({ id, enforced: false });
+    }
+    expect(await opens(theirs)).toBe(200);
+  });
+
+  it("making and revoking a key are each one audit event, without the key", async () => {
+    const { flushAudit } = await import("../lib/audit");
+    const person = await account();
+    const events = async () => {
+      await flushAudit();
+      return q<{ action: string; after: string | null }>("SELECT * FROM audit_events WHERE actor_user_id = ? ORDER BY id", person.id);
+    };
+    const first = await newKey(person.id);
+    expect((await events()).map((e) => e.action)).toEqual(["mails.newAddinKey"]);
+    const second = await newKey(person.id);
+    await (await as(person.id)).mails.revokeAddinKey();
+    // Nothing left to revoke: nothing to record.
+    await (await as(person.id)).mails.revokeAddinKey();
+    const all = await events();
+    expect(all.map((e) => e.action)).toEqual(["mails.newAddinKey", "mails.newAddinKey", "mails.revokeAddinKey"]);
+    expect(all.slice(0, 2).map((e) => JSON.parse(e.after ?? "null") as unknown)).toEqual([{ replaced: false }, { replaced: true }]);
+    const { addinKeyHash } = await import("../routers/mails");
+    for (const secret of [first, second, addinKeyHash(first), addinKeyHash(second)]) expect(JSON.stringify(all)).not.toContain(secret);
+    expect(await opens(second)).toBe(401);
+  });
+});

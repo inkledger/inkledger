@@ -915,4 +915,36 @@ describe("add-on modules", () => {
     expect(await releaseClosuresFrom(me, "hello", since, { apply: true })).toMatchObject({ deliver: 0, golden: 0 });
     expect(await caller.modules.claimClosures({ moduleId: "hello" })).toEqual([]);
   });
+
+  it("an upload is recorded once: done, failed or refused; one by nobody signed in isn't", async () => {
+    const { q } = await import("../queries/connection");
+    const { flushAudit } = await import("../lib/audit");
+    const { sessionCookie } = await import("../lib/session");
+    fs.rmSync(path.join(DIR, "hello"), { recursive: true, force: true });
+    const [{ id: member }] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES ('no-store', 'N', 1) RETURNING id");
+    const token = "token-of-no-store-0123456789abcdef";
+    await q("INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, 1)", createHash("sha256").update(token).digest("hex"), member, Date.now() + 3_600_000);
+    let last = 0;
+    const events = async () => {
+      await flushAudit();
+      const rows = await q<{ id: number; outcome: string; actor_user_id: number; before: string | null; after: string | null }>("SELECT id, outcome, actor_user_id, before, after FROM audit_events WHERE action = 'modules.upload' AND id > ? ORDER BY id", last);
+      last = rows.at(-1)?.id ?? last;
+      return rows.map((r) => ({ outcome: r.outcome, actor: r.actor_user_id, before: JSON.parse(r.before ?? "null") as unknown, after: JSON.parse(r.after ?? "null") as unknown }));
+    };
+    await events();
+
+    expect((await upload(bundle())).status).toBe(200);
+    expect(await events()).toEqual([{ outcome: "ok", actor: userId, before: null, after: { id: "hello", version: "1.0.0", forced: false } }]);
+    expect((await upload(bundle({ "index.js": ENTRY }, { version: "2.0.0" }))).status).toBe(200);
+    expect(await events()).toEqual([{ outcome: "ok", actor: userId, before: { version: "1.0.0" }, after: { id: "hello", version: "2.0.0", forced: false } }]);
+    expect((await upload(bundle())).status).toBe(400);
+    expect(await events()).toEqual([{ outcome: "failed", actor: userId, before: null, after: { forced: false, reason: "older-version" } }]);
+
+    const other = sessionCookie(new Request("http://localhost/"), token, 3600).split(";")[0];
+    const refused = await app.request("/api/modules/upload", { method: "POST", body: JSON.stringify(bundle()), headers: { cookie: other } });
+    expect(refused.status).toBe(403);
+    expect(await events()).toEqual([{ outcome: "denied", actor: member, before: null, after: null }]);
+    expect((await app.request("/api/modules/upload", { method: "POST", body: JSON.stringify(bundle()) })).status).toBe(401);
+    expect(await events()).toEqual([]);
+  });
 });

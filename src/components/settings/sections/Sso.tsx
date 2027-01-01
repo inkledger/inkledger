@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { Download, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { OWNER_ONLY_PERMISSIONS } from "@contracts/accounts";
 import type { GroupMapEntry, SsoKind } from "@contracts/sso";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../api/router";
@@ -146,6 +147,9 @@ function RoleSelect({ id, value, roles, onChange, label }: { id?: string; value:
 }
 
 /** A provider, typed: new or edited. */
+/** A role the default access may give: never one holding a power only an owner hands out (the server wouldn't give it). */
+const givenByDefault = (r: Role) => !r.permissions.some(p => OWNER_ONLY_PERMISSIONS.includes(p));
+
 function ProviderDialog({ provider, roles, onClose }: { provider: Provider | null; roles: Role[]; onClose: () => void }) {
   const utils = trpc.useUtils();
   const [d, setD] = useState<Draft>(() => (provider ? draftOf(provider) : emptyDraft()));
@@ -254,7 +258,7 @@ function ProviderDialog({ provider, roles, onClose }: { provider: Provider | nul
               <Switch id="sso-jit" checked={d.jitEnabled} onCheckedChange={v => set("jitEnabled", v)} />
             </div>
             <Field id="sso-default-role" label={t("settings.sso.defaultRole")}>
-              <RoleSelect id="sso-default-role" label={t("settings.sso.defaultRole")} value={d.defaultRoleId} roles={roles.filter(r => r.scope === "server")} onChange={v => set("defaultRoleId", v)} />
+              <RoleSelect id="sso-default-role" label={t("settings.sso.defaultRole")} value={d.defaultRoleId} roles={roles.filter(r => r.scope === "server" && (r.id === d.defaultRoleId || givenByDefault(r)))} onChange={v => set("defaultRoleId", v)} />
             </Field>
             <p className="text-caption text-muted-foreground">{t("settings.sso.groupMapHint")}</p>
             <ul className="grid gap-2">

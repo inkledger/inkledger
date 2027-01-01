@@ -8,19 +8,19 @@ import { randomBytes } from "node:crypto";
 import { agentKeys, identityProviders, scimTokens, teams, userIdentities, users, type IdentityProvider } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { SCIM_BASE, SCIM_TOKEN_PREFIX, SSO_KINDS } from "@contracts/sso";
-import { claimMapSchema, groupMapSchema, ssoAccessSchema } from "@contracts/ssoSchemas";
+import { claimMapSchema, groupMapSchema, ssoAccessSchema, type SsoAccess } from "@contracts/ssoSchemas";
 import { PERMISSIONS } from "@contracts/accounts";
 import type { User } from "@db/schema";
 import { createRouter, permProcedure, publicQuery } from "../middleware";
 import { getDb } from "../queries/connection";
-import { breakGlassOwner, breakGlassOwners, lockOwners, roleById, roleByKey, userById, withAccess, within, type Account, type CodeOpeners, type Reader } from "../queries/accounts";
+import { breakGlassOwner, breakGlassOwners, grantedOf, holdsOwnerOnly, listRoles, lockOwners, mayHandOut, mayJoin, roleById, roleByKey, userById, withAccess, withAccessAll, type Account, type CodeOpeners, type Granted, type Reader } from "../queries/accounts";
 import { assertMayGiveCode } from "./giveCode";
 import { sha256Hex } from "../lib/hash";
 import { env } from "../lib/env";
 import { activeProviders, claimMapOf, defaultAccessOf, groupMapOf, providerById, sealClientSecret } from "../sso/store";
 import { assertIdpUrl, forgetProvider, SsoError } from "../sso/oidc";
 import { spUrls } from "../sso/urls";
-import { linkedCount, newlyHanded, takeBackTeams, type Hands } from "../sso/accounts";
+import { grantedBy, linkedCount, newlyHanded, takeBackTeams, type Hands } from "../sso/accounts";
 import { ssoTestOf } from "../sso/routes";
 
 const manage = permProcedure("manageAuth");
@@ -66,29 +66,48 @@ async function assertUsable(p: ProviderInput) {
   }
 }
 
+const notAllowed = () => new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
+
+/** Whoever acts, as they are now, not as signed in. */
+async function actingNow(user: User, db?: Reader): Promise<Account> {
+  const found = await userById(user.id, db);
+  if (!found || found.disabledAt) throw notAllowed();
+  return withAccess(found, db);
+}
+
+/** All the powers a provider's group map and default access hand out, to anyone (a role gone since hands out nothing). */
+async function powersOf(p: Hands, db?: Reader): Promise<Granted> {
+  const all: Granted[] = [];
+  for (const e of [...p.groupMap, p.defaultAccess]) {
+    const role = e.roleId == null ? undefined : await roleById(e.roleId, db);
+    all.push(await grantedBy({ owner: role?.key === "owner", roleId: role?.id ?? null, permissions: e.permissions }, db));
+  }
+  return { owner: all.some((g) => g.owner), permissions: PERMISSIONS.filter((x) => all.some((g) => g.permissions.includes(x))), teams: [], modules: [] };
+}
+
 /**
  * What the provider's group map and default access may hand out stays within what the caller
- * holds: an IT admin (manageAuth without being an owner) can't map a group to the owner role,
- * or to a power it lacks, and then sign in through an identity provider it controls.
+ * may hand out itself (Settings › Users): an IT admin (manageAuth without being an owner) can't map a
+ * group to the owner role, to a power it lacks or to one only an owner gives, and then sign in through
+ * an identity provider it controls.
  */
 async function assertWithinCaller(user: User, p: ProviderInput): Promise<Account> {
-  const found = await userById(user.id);
-  const me = found && !found.disabledAt ? await withAccess(found) : undefined;
-  if (!me) throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
-  const owner = await roleByKey("owner");
-  let ownerWanted = false;
-  const wanted = new Set<string>();
+  const me = await actingNow(user);
   for (const e of [...p.groupMap, p.defaultAccess]) {
-    for (const perm of e.permissions) wanted.add(perm);
     if (e.roleId == null) continue;
     const role = await roleById(e.roleId);
     if (!role || role.scope !== "server") throw new TRPCError({ code: "BAD_REQUEST", message: t("server.roles.notFound") });
-    if (role.id === owner?.id) ownerWanted = true;
-    for (const perm of role.permissions) wanted.add(perm);
   }
-  const granted = { owner: ownerWanted, permissions: PERMISSIONS.filter((x) => ownerWanted || wanted.has(x)), teams: [], modules: [] };
-  if (!within(me, granted)) throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
+  if (!mayHandOut(me, await powersOf(p))) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.mapBeyondYou") });
   return me;
+}
+
+/**
+ * A provider that hands out more than `me` may is changed or removed only by who may: editing its map, or
+ * taking it away, is acting on the people it gives that to.
+ */
+async function assertMayChange(me: Account, p: IdentityProvider, tx: Reader): Promise<void> {
+  if (!mayHandOut(me, await powersOf(handsOf(p), tx))) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.providerBeyondYou") });
 }
 
 /** Every role and team a provider hands out, whoever to. */
@@ -134,6 +153,13 @@ const values = (p: ProviderInput) => ({
 
 /** What the audit keeps of a provider (never its secret). */
 const view = (p: IdentityProvider) => ({ kind: p.kind, name: p.name, issuer: p.issuer, jitEnabled: p.jitEnabled === 1, enforced: p.enforced === 1, disabled: Boolean(p.disabledAt) });
+/** What its map and default access hand out, a line each ("group → role, +power, team 3"): what the audit keeps of them. */
+async function handedOut(p: IdentityProvider): Promise<string[]> {
+  const keys = new Map((await listRoles()).map((r) => [r.id, r.key]));
+  const line = (to: string, e: SsoAccess) =>
+    `${to} → ${[...(e.roleId == null ? [] : [keys.get(e.roleId) ?? `role ${e.roleId}`]), ...e.permissions.map((x) => `+${x}`), ...e.teamIds.map((id) => `team ${id}`)].join(", ") || "-"}`;
+  return [...groupMapOf(p).map((e) => line(e.group, e)), line("*", defaultAccessOf(p))];
+}
 const providerTarget = (p: { id: number }) => ({ type: "identityProvider", id: p.id });
 
 async function providerRow(p: IdentityProvider) {
@@ -195,7 +221,9 @@ export const ssoRouter = createRouter({
   testResult: manage.query(({ ctx }) => ssoTestOf(ctx.user.id)),
 
   createProvider: manage.input(providerInput).mutation(async ({ input, ctx }) => {
-    await assertMayGiveCode(await assertWithinCaller(ctx.user, input), openersIn(input));
+    const me = await assertWithinCaller(ctx.user, input);
+    await assertMayGiveCode(me, openersIn(input));
+    if (!(await mayJoin(me, openersIn(input).teamIds, null))) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.mapLedTeam") });
     await assertUsable(input);
     const made = await getDb().transaction(async (tx) => {
       const [row] = await tx.insert(identityProviders).values({ ...values(input), disabledAt: input.disabled ? new Date() : null }).returning();
@@ -203,7 +231,7 @@ export const ssoRouter = createRouter({
       const [sealed] = await tx.update(identityProviders).set({ clientSecretSealed: sealClientSecret(row.id, input.clientSecret) }).where(eq(identityProviders.id, row.id)).returning();
       return sealed;
     });
-    ctx.audit.set({ target: providerTarget(made), after: view(made) });
+    ctx.audit.set({ target: providerTarget(made), after: { ...view(made), access: await handedOut(made) } });
     return providerRow(made);
   }),
 
@@ -216,12 +244,15 @@ export const ssoRouter = createRouter({
       // The provider's row held: an account being linked to it waits, or is counted here.
       const [before] = await tx.select().from(identityProviders).where(eq(identityProviders.id, asked.id)).for("update");
       if (!before) throw notFound();
+      await assertMayChange(me, before, tx);
       const sameIdentity = knownBy(values(input), input.claimMap) === storedKnownBy(before);
       if (!me.access.owner && !sameIdentity && (await hasAccounts(tx, before.id))) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.ownerIdentity") });
       // What it handed out already stays the owner's word, unless this lets new people have it: turned on, making accounts, or its groups read from elsewhere (another claim, or scopes that bring others).
       const opensUp = !input.disabled && (before.disabledAt !== null || (input.jitEnabled && before.jitEnabled !== 1) || !sameIdentity || (input.claimMap.groups ?? "") !== (claimMapOf(before).groups ?? "") || values(input).scopes !== before.scopes);
       const given = opensUp ? openersIn(input) : newlyHanded(handsOf(before), input, (await roleByKey("owner", tx))?.id ?? null);
       await assertMayGiveCode(me, given, tx, "server.sso.mapOpensCode");
+      // A team someone else leads gives its lead the time of whoever joins it, as adding them by hand would.
+      if (!(await mayJoin(me, given.teamIds, null, tx))) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.mapLedTeam") });
       // Turned off, it can't stay enforced (nobody could sign in through it).
       const off = input.disabled ? { disabledAt: before.disabledAt ?? new Date(), enforced: 0 } : { disabledAt: null };
       const [after] = await tx.update(identityProviders).set({ ...values(input), ...secret, ...off }).where(eq(identityProviders.id, before.id)).returning();
@@ -229,7 +260,10 @@ export const ssoRouter = createRouter({
       return { before, after };
     });
     forgetProvider(before.id);
-    ctx.audit.set({ target: providerTarget(after), before: view(before), after: { ...view(after), clientChanged: input.clientSecret !== undefined } });
+    // Of a long map, only the lines that changed.
+    const [had, has] = [await handedOut(before), await handedOut(after)];
+    const access = { before: had.filter((l) => !has.includes(l)), after: has.filter((l) => !had.includes(l)) };
+    ctx.audit.set({ target: providerTarget(after), before: { ...view(before), access: access.before }, after: { ...view(after), access: access.after, clientChanged: input.clientSecret !== undefined } });
     return providerRow(after);
   }),
 
@@ -238,12 +272,17 @@ export const ssoRouter = createRouter({
     const before = await getDb().transaction(async (tx) => {
       const [held] = await tx.select().from(identityProviders).where(eq(identityProviders.id, input.id)).for("update");
       if (!held) throw notFound();
+      // Whoever signs in through it can't any more: held to what acting on each of them would be.
+      const me = await actingNow(ctx.user, tx);
+      await assertMayChange(me, held, tx);
+      const people = await tx.select({ user: users }).from(userIdentities).innerJoin(users, eq(users.id, userIdentities.userId)).where(eq(userIdentities.providerId, held.id));
+      if (!me.access.owner && (await withAccessAll(people.map((p) => p.user), tx)).some((u) => holdsOwnerOnly(grantedOf(u)))) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.providerBeyondYou") });
       await takeBackTeams(tx, held.id, handsOf(held), { groupMap: [], defaultAccess: { permissions: [], teamIds: [] } });
       await tx.delete(identityProviders).where(eq(identityProviders.id, held.id));
       return held;
     });
     forgetProvider(before.id);
-    ctx.audit.set({ target: providerTarget(before), before: { kind: before.kind, name: before.name } });
+    ctx.audit.set({ target: providerTarget(before), before: { kind: before.kind, name: before.name, access: await handedOut(before) } });
     return { ok: true };
   }),
 
@@ -268,9 +307,7 @@ export const ssoRouter = createRouter({
   /** A SCIM bearer token, shown this once (only its hash is kept). */
   createScimToken: manage.input(z.object({ providerId: z.number().int().positive(), label: z.string().trim().max(80).default("") })).mutation(async ({ input, ctx }) => {
     const p = await existing(input.providerId);
-    const found = await userById(ctx.user.id);
-    const me = found && !found.disabledAt ? await withAccess(found) : undefined;
-    if (!me) throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
+    const me = await actingNow(ctx.user);
     if (!me.access.owner && (await hasAccounts(getDb()))) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.ownerScimToken") });
     // It makes accounts with the default access, and puts them in teams that came from a provider: said now, and asked again at each of those writes (api/scim/resources.ts).
     const synced = await getDb().select({ id: teams.id }).from(teams).where(isNotNull(teams.externalId));

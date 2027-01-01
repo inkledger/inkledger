@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from "drizzle-orm";
-import { connections, roleAssignments, settings, teamMembers, teams, users, type User } from "@db/schema";
+import { connections, roleAssignments, teamMembers, teams, users, type User } from "@db/schema";
 import { PERMISSIONS, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { NoFreeSeat, seatChanges, seatsFor, syncSeats } from "../store/seats";
@@ -16,10 +16,11 @@ import {
   can,
   codeOpenersOf,
   createInvite,
+  endKeysOf,
   grantedOf,
   grantsOf,
-  holdsOwnerOnly,
   lockOwners,
+  mayHandOut,
   mayJoin,
   assertOwnerStays,
   breakGlassOwner,
@@ -39,14 +40,12 @@ import {
   userById,
   withAccess,
   withAccessAll,
-  within,
   type Account,
   type Granted,
 } from "../queries/accounts";
 import { hashPassword, temporaryPassword } from "../lib/password";
 import { erasedLabel } from "../lib/audit";
 import { eraseUser } from "../gdpr/erase";
-import { revokeAgentKeysOf } from "../agent/keys";
 import { assertFreeUsername, renameInput, renameValues, renameWrite } from "./auth";
 import { assertMayGiveCode } from "./giveCode";
 import { ssoEnforced } from "../sso/store";
@@ -119,8 +118,7 @@ const notAllowed = () => new TRPCError({ code: "FORBIDDEN", message: t("server.a
  * it could hand one to an account it controls, or take over a bigger one (a reset, a link).
  */
 function assertWithin(me: Account, granted: Granted) {
-  if (!within(me, granted)) throw notAllowed();
-  if (!me.access.owner && holdsOwnerOnly(granted)) throw notAllowed();
+  if (!mayHandOut(me, granted)) throw notAllowed();
 }
 
 /**
@@ -415,9 +413,8 @@ export const usersRouter = createRouter({
     });
     if (done.length === 0) throw notAllowed();
     await signOutEverywhere(user.id);
-    // Agent keys and links shared by whoever held the account stop too.
-    await revokeAgentKeysOf(user.id);
-    await getDb().update(settings).set({ shareLinkGeneration: sql`${settings.shareLinkGeneration} + 1` }).where(eq(settings.userId, user.id));
+    // Agent keys, the Outlook add-in's and links shared by whoever held the account stop too.
+    await endKeysOf(user.id);
     ctx.audit.set({ target: userTarget(user), after: { username: user.username } });
     return { password };
   }),

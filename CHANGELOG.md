@@ -4,6 +4,32 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 
 ## Unreleased
 
+Who may give what, held to one rule everywhere: in Settings, in a sign-on provider's groups, and through SCIM.
+
+### Before you update
+- Look at who manages sign-in without being an owner. A provider whose groups or default access give account or
+  sign-in management, or anything else that person may not give in Settings › Users, is now changed or removed only by
+  an owner. What its groups give stays as it is: an owner should read the map once (Settings › Single sign-on).
+- A default access made of a role that manages accounts or sign-in no longer gives that role to anyone.
+- SCIM tokens made by someone who isn't an owner: adding people to a team that has a lead, or moving the sign-in of
+  an account with powers, now answers 403. Make a new token with an owner.
+- While single sign-on is enforced, the Outlook add-in's keys of password accounts stop, as agent keys do.
+- Restoring a backup now revokes every agent key and SCIM token in it: agents are linked again from the desktop app,
+  and an owner makes new SCIM tokens.
+
+### Changed
+- Resetting a password also ends the Outlook add-in's key, from the command line too, where links shared so far end
+  as well.
+- A team with a lead is deleted only by someone who could take its lead out.
+- An invite link opens its account only while whoever made it could still give what the account holds now.
+- Audit: what a provider's groups give, before and after; the Outlook add-in's key made or revoked; modules installed
+  from a file; refused downloads of backups and of the log.
+
+### Fixed
+- A sign-in under way while the password changes no longer leaves a session open.
+- An agent key revoked while it reads code gets nothing of that answer.
+- A request too large is answered as such, not as a server error.
+
 ## 0.3.8 — 2027-01-01
 
 Fixes to how the server's repositories are copied and read. Worth installing wherever people read code.

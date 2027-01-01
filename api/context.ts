@@ -70,13 +70,13 @@ export async function userFromRequest(
  * tRPC holds it to: signed in, its password set (a forced change opens
  * nothing else), and the permission when the route needs one.
  */
-export async function restUser(req: Request, permission?: Permission): Promise<{ user: Account } | { status: 401 | 403; error: string }> {
+export async function restUser(req: Request, permission?: Permission): Promise<{ user: Account } | { status: 401 | 403; error: string; /** Signed in, without the permission: who the audit says was refused. */ lacking?: Account }> {
   const { user: found } = await userFromRequest(req);
   if (!found) return { status: 401, error: "Not logged in" };
   if (found.mustChangePassword) return { status: 403, error: "PASSWORD_CHANGE_REQUIRED" };
   // The same resolver as tRPC's permProcedure.
   const user = await withAccess(found);
-  if (permission && !holds(user, permission)) return { status: 403, error: "Not allowed" };
+  if (permission && !holds(user, permission)) return { status: 403, error: "Not allowed", lacking: user };
   return { user };
 }
 

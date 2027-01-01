@@ -43,9 +43,9 @@ export const AUDIT_ACTIONS = {
   "users.exportData": ["self"],
   "users.erase": ["erased", "rows", "connections", "auditPseudonymised"],
   // Single sign-on (Settings › Single sign-on) and what identity providers do here
-  "sso.createProvider": ["kind", "name", "issuer", "jitEnabled", "enforced", "disabled"],
-  "sso.updateProvider": ["kind", "name", "issuer", "jitEnabled", "enforced", "disabled", "clientChanged"],
-  "sso.removeProvider": ["kind", "name"],
+  "sso.createProvider": ["kind", "name", "issuer", "jitEnabled", "enforced", "disabled", "access"],
+  "sso.updateProvider": ["kind", "name", "issuer", "jitEnabled", "enforced", "disabled", "access", "clientChanged"],
+  "sso.removeProvider": ["kind", "name", "access"],
   "sso.setEnforced": ["name", "enforced"],
   "sso.createScimToken": ["provider", "label"],
   "sso.revokeScimToken": ["provider", "label"],
@@ -53,6 +53,9 @@ export const AUDIT_ACTIONS = {
   "agentKeys.create": ["label", "scopes"],
   "agentKeys.revoke": ["label"],
   "agentKeys.revokeSelf": ["label"],
+  // The Outlook add-in's key (Settings › Outlook): made, replaced or revoked, never the key
+  "mails.newAddinKey": ["replaced"],
+  "mails.revokeAddinKey": [],
   // My work vs. Claude's on issues tracked from Claude Code (docs/work/agent-activity.md): measuring on or off, an app counted as testing, who may see it
   "agentActivity.setOn": ["on"],
   "agentActivity.setTesting": ["appId", "testing"],
@@ -166,6 +169,8 @@ export const AUDIT_ACTIONS = {
   "modules.acceptToken": ["product"],
   "modules.removeLicense": ["id", "product"],
   "modules.uninstall": ["id"],
+  // A package from a file (Settings › Extras): over which version, and whether an older one was forced in
+  "modules.upload": ["id", "version", "forced", "reason"],
   "modules.setEnabled": ["id", "enabled"],
   "modules.importProgress": [],
   // A module's own settings changed by its user (from its settings panel; one event per key a minute)

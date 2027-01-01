@@ -1021,6 +1021,10 @@ export const settings: Shape<typeof en> = {
         revoke: "Ha revocato una chiave agente",
         revokeSelf: "Ha scollegato un server da un agente di programmazione",
       },
+      mails: {
+        newAddinKey: "Ha creato una chiave per l'add-in di Outlook",
+        revokeAddinKey: "Ha revocato la chiave dell'add-in di Outlook",
+      },
       agentActivity: {
         setOn: "Ha attivato o disattivato la misura del proprio lavoro rispetto a Claude",
         setTesting: "Ha segnato un'app come test (o no)",
@@ -1223,6 +1227,7 @@ export const settings: Shape<typeof en> = {
         acceptToken: "Ha attivato una licenza offline",
         removeLicense: "Ha rimosso una licenza",
         uninstall: "Ha disinstallato un modulo",
+        upload: "Ha installato un modulo da un file",
         setEnabled: "Ha spento o acceso un modulo",
         importProgress: "Ha importato i progressi di un modulo",
         configure: "Ha cambiato le impostazioni di un modulo",
@@ -1399,7 +1404,7 @@ export const settings: Shape<typeof en> = {
     download: "Scarica",
     downloadLabel: "Scarica {name}",
     restoreTitle: "Ripristinare questo backup?",
-    restoreBody: "Tutti i dati di inkledger (anche della dev) tornano com'erano allora, e tutti escono dall'account su ogni dispositivo: restano solo questa sessione e questo dispositivo, se il tuo account è nel backup. Prima salvo una copia dei dati di adesso, così puoi tornare indietro.",
+    restoreBody: "Tutti i dati di inkledger (anche della dev) tornano com'erano allora, e tutti escono dall'account su ogni dispositivo: restano solo questa sessione e questo dispositivo, se il tuo account è nel backup. Gli agenti di programmazione, l'add-in di Outlook e il provisioning SCIM si fermano finché non ricevono una chiave o un token nuovi. Prima salvo una copia dei dati di adesso, così puoi tornare indietro.",
     offsite: {
       title: "Copia fuori sede",
       description: "Ogni backup, con la cartella dei dati (chiave dell'istanza, moduli, download), copiato anche lontano da questo server.",
@@ -1450,7 +1455,7 @@ export const settings: Shape<typeof en> = {
       showCopies: "Mostra le copie",
       copiesEmpty: "Ancora nessuna copia fuori sede.",
       restoreTitle: "Ripristinare questa copia fuori sede?",
-      restoreBody: "Viene scaricata e decifrata nella cartella dei backup (con accanto l'archivio della cartella dei dati), poi ripristinata come un backup salvato: tutti i dati tornano a quel momento e tutti escono. Prima salvo una copia dei dati attuali, così puoi tornare indietro.",
+      restoreBody: "Viene scaricata e decifrata nella cartella dei backup (con accanto l'archivio della cartella dei dati), poi ripristinata come un backup salvato: tutti i dati tornano a quel momento, tutti escono, e chiavi agente e token SCIM smettono di valere. Prima salvo una copia dei dati attuali, così puoi tornare indietro.",
     },
     drill: {
       title: "Prova di ripristino",

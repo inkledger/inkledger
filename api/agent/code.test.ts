@@ -41,6 +41,7 @@ let common = "";
 let web = "";
 /** What the tools do with a reading: the real ones, unless a test holds it. */
 let held: CodeTools["run"] | null = null;
+let realRun: CodeTools["run"];
 
 const listening = (fetch: (r: Request) => Response | Promise<Response>): Promise<string> =>
   new Promise((resolve) => {
@@ -109,6 +110,7 @@ beforeAll(async () => {
   await library.sync({ keep: sync.map((r) => ({ id: r.id, url: r.url, sourceVersion: r.sourceVersion })), repos: sync, now: sync.map((r) => r.id) });
   await library.settled();
   const tools = createCodeTools();
+  realRun = (place, call, signal) => tools.run(place, call, signal);
   const runner = createRunnerApp({ token: TOKEN, git, library, tools: { ...tools, run: (place, call, signal) => (held ?? tools.run)(place, call, signal) } });
   useRunnerForTests(runnerClientFor({ url: await listening(runner.app.fetch), token: TOKEN }));
   closing.push(() => useRunnerForTests(undefined));
@@ -166,6 +168,24 @@ describe("the code an agent reads", { timeout: 60_000 }, () => {
     down.mockRestore();
     log.mockRestore();
     expect((await done("read", { file_path: "/inkledger/web/src/app.ts" })).text).toContain("export const app");
+  });
+
+  it("a key revoked while its reading is under way gets none of the text; a live one gets it", async () => {
+    const ask = () => post<unknown>("read", { ...HOLDS, tool: "grep", args: { pattern: "export const app", output_mode: "content" } });
+    held = async (place, call, signal) => {
+      const out = await realRun(place, call, signal);
+      await q("UPDATE agent_keys SET revoked_at = 1 WHERE key_hash = ?", agentKeyHash(key));
+      return out;
+    };
+    try {
+      expect(await ask()).toEqual({ status: 401, body: { error: t("server.agent.badKey") } });
+    } finally {
+      held = null;
+      await q("UPDATE agent_keys SET revoked_at = NULL WHERE key_hash = ?", agentKeyHash(key));
+    }
+    const live = await ask();
+    expect(live.status).toBe(200);
+    expect(JSON.stringify(live.body)).toContain("export const app = 1;");
   });
 
   it("whoever goes away stops what only they waited for", async () => {

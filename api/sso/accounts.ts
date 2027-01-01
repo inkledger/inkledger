@@ -4,10 +4,10 @@
 // to the owner role. Accounts made by single sign-on get it again at every sign-in.
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { identityProviders, scimTokens, teamMembers, teams, userIdentities, users, type IdentityProvider, type User } from "@db/schema";
-import { OWNER_ONLY_PERMISSIONS, USERNAME_RE, type Permission } from "@contracts/accounts";
+import { OWNER_ONLY_PERMISSIONS, PERMISSIONS, USERNAME_RE, type Permission } from "@contracts/accounts";
 import type { GroupMapEntry, SsoAccess, SsoFailure } from "@contracts/sso";
 import { getDb, uniqueViolation } from "../queries/connection";
-import { assertOwnerStays, lockOwners, OwnerLockError, permissionsOf, roleById, roleByKey, storedPermissions, withAccess, type Reader, type Tx } from "../queries/accounts";
+import { assertOwnerStays, lockOwners, OwnerLockError, permissionsOf, roleById, roleByKey, storedPermissions, withAccess, type Granted, type Reader, type Tx } from "../queries/accounts";
 import { record, type AuditRequest } from "../lib/audit";
 import { defaultAccessOf, groupMapOf, ssoEnforced } from "./store";
 
@@ -129,10 +129,25 @@ async function liveRole(access: Resolved, db?: Reader): Promise<Resolved> {
   return role && role.scope === "server" ? access : { ...access, roleId: null, owner: false };
 }
 
-/** The access this provider hands to these groups, with the roles as they are now. */
+/**
+ * The access this provider hands to these groups, with the roles as they are now. By default nobody gets a
+ * role holding a power only an owner hands out, as it is never given by itself (resolveAccess): asked here,
+ * where the role is read, since a role may have got one after the provider was saved.
+ */
 export async function accessFor(provider: IdentityProvider, groups: readonly string[], db?: Reader): Promise<Resolved> {
   const owner = await roleByKey("owner", db);
-  return liveRole(resolveAccess(groupMapOf(provider), defaultAccessOf(provider), groups, owner?.id ?? null), db);
+  const map = groupMapOf(provider);
+  const access = await liveRole(resolveAccess(map, defaultAccessOf(provider), groups, owner?.id ?? null), db);
+  if (access.roleId === null || map.some((e) => groups.some((g) => same(g, e.group)))) return access;
+  const role = await roleById(access.roleId, db);
+  return role?.permissions.some((p) => OWNER_ONLY_PERMISSIONS.includes(p)) ? { ...access, roleId: null } : access;
+}
+
+/** What access a provider hands out comes to, as the escalation guard compares it (its teams are asked apart: mayJoin). */
+export async function grantedBy(access: Pick<Resolved, "owner" | "roleId" | "permissions">, db?: Reader): Promise<Granted> {
+  const role = access.roleId === null ? undefined : await roleById(access.roleId, db);
+  const held = new Set<string>([...access.permissions, ...(role?.permissions ?? [])]);
+  return { owner: access.owner, permissions: PERMISSIONS.filter((p) => access.owner || held.has(p)), teams: [], modules: [] };
 }
 
 /**

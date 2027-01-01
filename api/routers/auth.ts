@@ -151,11 +151,24 @@ async function rememberedUser(req: Request): Promise<{ id: string; user: User } 
  */
 const mayResume = (user: User, enforced: boolean) => !enforced || breakGlassOwner(user);
 
-/** Signed in on this device: a session, and the device remembered for next time (and the sign-in recorded). Single sign-on comes here too. */
+/**
+ * Signed in on this device: a session, and the device remembered for next time (and the sign-in recorded).
+ * Single sign-on comes here too. The account is held, and must still be as it was checked: a password changed,
+ * or the account turned off, while it was being checked ends every session, and this one would come after.
+ */
 export async function signIn(ctx: Ctx, user: User, method: "password" | "invite" | "activation" | "sso") {
-  await startSession(ctx, user.id);
   const previous = await rememberedUser(ctx.req);
-  await rememberDevice(ctx, user.id, previous?.id);
+  const still = await getDb().transaction(async (tx) => {
+    const [now] = await tx.select({ passwordHash: users.passwordHash, disabledAt: users.disabledAt }).from(users).where(eq(users.id, user.id)).for("share");
+    if (!now || now.disabledAt || now.passwordHash !== user.passwordHash) return false;
+    await startSession(ctx, user.id, tx);
+    await rememberDevice(ctx, user.id, previous?.id, tx);
+    return true;
+  });
+  if (!still) {
+    await recordSignIn(ctx, { ok: false, method, username: user.username ?? "", reason: "changedMeanwhile", userId: user.id });
+    throw new TRPCError({ code: "UNAUTHORIZED", message: t("server.auth.changedMeanwhile") });
+  }
   await recordSignIn(ctx, { ok: true, user, method });
   return publicUser(user);
 }

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, desc, eq, gte, ilike, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
+import { record } from "../lib/audit";
 import { sha256Hex } from "../lib/hash";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
@@ -318,14 +319,17 @@ export const mailsRouter = createRouter({
   /** A new key for the add-in (the old one stops working): shown this once. */
   newAddinKey: protectedProcedure.mutation(async ({ ctx }) => {
     const key = `ikl_ol_${randomBytes(32).toString("base64url")}`;
-    await getDb().transaction(async tx => {
-      await tx.delete(mailAddinKeys).where(eq(mailAddinKeys.userId, ctx.user.id));
+    const replaced = await getDb().transaction(async tx => {
+      const old = await tx.delete(mailAddinKeys).where(eq(mailAddinKeys.userId, ctx.user.id)).returning({ id: mailAddinKeys.id });
       await tx.insert(mailAddinKeys).values({ userId: ctx.user.id, keyHash: addinKeyHash(key) });
+      return old.length > 0;
     });
+    await record(ctx, "mails.newAddinKey", { target: { type: "user", id: ctx.user.id, ownerUserId: ctx.user.id }, after: { replaced } });
     return { key };
   }),
   revokeAddinKey: protectedProcedure.mutation(async ({ ctx }) => {
-    await getDb().delete(mailAddinKeys).where(eq(mailAddinKeys.userId, ctx.user.id));
+    const gone = await getDb().delete(mailAddinKeys).where(eq(mailAddinKeys.userId, ctx.user.id)).returning({ id: mailAddinKeys.id });
+    if (gone.length) await record(ctx, "mails.revokeAddinKey", { target: { type: "user", id: ctx.user.id, ownerUserId: ctx.user.id } });
     return { ok: true as const };
   }),
 

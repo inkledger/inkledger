@@ -909,6 +909,16 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "mails.newAddinKey": {
+    "kept": [
+      "replaced",
+    ],
+    "redacted": 17,
+  },
+  "mails.revokeAddinKey": {
+    "kept": [],
+    "redacted": 17,
+  },
   "modules.acceptToken": {
     "kept": [
       "product",
@@ -964,6 +974,15 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "modules.uninstall": {
     "kept": [
       "id",
+    ],
+    "redacted": 17,
+  },
+  "modules.upload": {
+    "kept": [
+      "forced",
+      "id",
+      "reason",
+      "version",
     ],
     "redacted": 17,
   },
@@ -1168,6 +1187,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   },
   "sso.createProvider": {
     "kept": [
+      "access",
       "disabled",
       "enforced",
       "issuer",
@@ -1186,6 +1206,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   },
   "sso.removeProvider": {
     "kept": [
+      "access",
       "kind",
       "name",
     ],
@@ -1207,6 +1228,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   },
   "sso.updateProvider": {
     "kept": [
+      "access",
       "clientChanged",
       "disabled",
       "enforced",

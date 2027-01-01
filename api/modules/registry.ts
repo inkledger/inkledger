@@ -286,7 +286,7 @@ export async function frameEntry(id: string, hash: string): Promise<{ entry: str
 // ---- Install / uninstall ----
 
 export type InstallResult =
-  | { ok: true; id: string; version: string }
+  | { ok: true; id: string; version: string; /** The version it took the place of, if one was here */ replaced?: string }
   | { ok: false; reason: string };
 
 const semver = (v: string) => v.split(".").map(Number);
@@ -350,7 +350,7 @@ export function installBundle(body: string, opts: { allowDowngrade?: boolean } =
       if (hadOne) fs.renameSync(old, target);
       throw e;
     }
-    return { ok: true, id, version };
+    return { ok: true, id, version, ...(current.ok ? { replaced: current.manifest.version } : {}) };
   } catch {
     return { ok: false, reason: "write-failed" };
   } finally {

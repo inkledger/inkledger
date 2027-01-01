@@ -5,7 +5,7 @@ import { z } from "zod";
 import { env } from "./lib/env";
 import { getServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
-import { decisions, mailAddinKeys, rememberedDevices, sessions, settings, users } from "@db/schema";
+import { agentKeys, decisions, mailAddinKeys, rememberedDevices, scimTokens, sessions, settings, users } from "@db/schema";
 import { resetServerHostsCache } from "./lib/serverHosts";
 import { getDb, migrateDb, migrationsFolder } from "./queries/connection";
 import { baselineWhen, readMigrations, type MigrationFile } from "./queries/migrationCompat";
@@ -210,13 +210,16 @@ export function newerBackupRefused(migrations: readonly MigrationFile[]): string
 }
 
 /**
- * What a backup must not let in again: its sessions, remembered devices and Outlook add-in
- * keys, whoever was signed out (or revoked one) since. The add-in keys came with a later
- * version: an older backup has no such table yet.
+ * What a backup must not let in again: its sessions, remembered devices, Outlook add-in keys,
+ * agent keys and SCIM tokens, whoever was signed out (or revoked one) since. Agent keys and tokens
+ * stay listed, as revoked. An older backup may lack the tables that came with a later version.
  */
 const END_ACCESS =
   "DELETE FROM public.remembered_devices;\nDELETE FROM public.sessions;\n" +
-  "DO $$ BEGIN IF to_regclass('public.mail_addin_keys') IS NOT NULL THEN DELETE FROM public.mail_addin_keys; END IF; END $$;\n";
+  "DO $$ BEGIN IF to_regclass('public.mail_addin_keys') IS NOT NULL THEN DELETE FROM public.mail_addin_keys; END IF; END $$;\n" +
+  ["agent_keys", "scim_tokens"]
+    .map((table) => `DO $$ BEGIN IF to_regclass('public.${table}') IS NOT NULL THEN UPDATE public.${table} SET revoked_at = (extract(epoch from now()) * 1000)::bigint WHERE revoked_at IS NULL; END IF; END $$;\n`)
+    .join("");
 
 export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, file: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -246,7 +249,7 @@ export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, fil
     dump.on("close", (code) => {
       // Last, before the commit: a backup from a newer build (migrations this one doesn't
       // know) is refused, or the server would be left on a schema it can't start on.
-      // In the same transaction too: the backup's sessions, devices and add-in keys end.
+      // In the same transaction too: the backup's sessions, devices and keys end.
       // (Schema-qualified: the dump's SQL empties the search path.)
       if (code === 0) psql.stdin.end(`${END_ACCESS}${newerBackupRefused(readMigrations(migrationsFolder()))}`);
       else fail(new Error(err.trim() || t("server.backup.exitedWith", { bin: restoreBin, code: code ?? "?" })));
@@ -394,9 +397,9 @@ export async function restoreBackup(
 }
 
 /**
- * The sessions, remembered devices and add-in keys the backup held would let in again
- * whoever was signed out since (a reset, an account turned off): everyone signs in again
- * (and makes a new key for Outlook), but whoever restored (only as themselves: an id may be someone else's in the backup).
+ * The sessions, remembered devices, keys and SCIM tokens the backup held would let in again
+ * whoever was signed out since (a reset, an account turned off, a key revoked): everyone signs in again
+ * (makes a new key for Outlook, links their agent again; an owner makes new SCIM tokens), but whoever restored (only as themselves: an id may be someone else's in the backup).
  */
 type Keep = { id: string; userId: number; username: string; deviceId?: string };
 
@@ -405,6 +408,8 @@ async function signOutAfterRestore(keep?: Keep, device?: { expiresAt: Date; last
   await db.delete(rememberedDevices);
   await db.delete(sessions);
   await db.delete(mailAddinKeys);
+  await db.update(agentKeys).set({ revokedAt: new Date() }).where(isNull(agentKeys.revokedAt));
+  await db.update(scimTokens).set({ revokedAt: new Date() }).where(isNull(scimTokens.revokedAt));
   // Share links signed before (revoked since the backup or not) stop: above any generation used,
   // for every account (one whose settings came after the backup too).
   await db.execute(

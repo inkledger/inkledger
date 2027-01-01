@@ -38,7 +38,11 @@ function filtersOf(url: URL): AuditFilters | null {
 export function registerAuditRoutes(app: Hono<{ Bindings: HttpBindings }>) {
   app.get("/api/audit/export", async (c) => {
     const who = await restUser(c.req.raw, "exportAudit");
-    if ("status" in who) return c.json({ error: who.error }, who.status);
+    const from = { req: c.req.raw, remoteAddress: c.env?.incoming?.socket?.remoteAddress };
+    if ("status" in who) {
+      if (who.lacking) await record({ ...from, user: who.lacking }, "audit.export", { target: { type: "audit" }, outcome: "denied" });
+      return c.json({ error: who.error }, who.status);
+    }
     const url = new URL(c.req.url);
     const format = url.searchParams.get("format") === "json" ? "json" : "csv";
     const filters = filtersOf(url);
@@ -47,7 +51,7 @@ export function registerAuditRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     let rows = 0;
     const pages = auditPages(filters);
     // Recorded as it starts: a download cancelled halfway was still an export.
-    await record({ req: c.req.raw, remoteAddress: c.env?.incoming?.socket?.remoteAddress, user: who.user }, "audit.export", { target: { type: "audit" }, after: { format, filters } });
+    await record({ ...from, user: who.user }, "audit.export", { target: { type: "audit" }, after: { format, filters } });
     // Pulled page by page: a slow download holds the next query back.
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {

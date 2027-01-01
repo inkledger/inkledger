@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, not, or, sql, type SQL } from "drizzle-orm";
 import { scimTokens, teamMembers, teams, userIdentities, users, type IdentityProvider, type Team, type User } from "@db/schema";
 import { getDb, uniqueViolation, type Tx } from "../queries/connection";
-import { assertOwnerStays, can, codeOpenersOf, lockOwners, mayGiveCode, OwnerLockError, reposOpenedBy, signOutEverywhere, withAccess, type CodeOpeners } from "../queries/accounts";
-import { accessFor, heldProvider, managedTeams, pendingSubject, ProviderOff, usernameFrom, writeAccess } from "../sso/accounts";
+import { assertOwnerStays, can, codeOpenersOf, grantedOf, lockOwners, mayGiveCode, mayHandOut, mayJoin, OwnerLockError, reposOpenedBy, signOutEverywhere, withAccess, type CodeOpeners, type Granted } from "../queries/accounts";
+import { accessFor, grantedBy, heldProvider, managedTeams, pendingSubject, ProviderOff, usernameFrom, writeAccess } from "../sso/accounts";
 import { defaultAccessOf, groupMapOf, ssoEnforced } from "../sso/store";
 import { SCIM_BASE } from "@contracts/sso";
 import { env } from "../lib/env";
@@ -169,21 +169,38 @@ export function userPatch(ops: unknown): UserFields {
 /** Where the token belongs, and who the request came from (the audit names both). */
 export type ScimActor = { provider: IdentityProvider; tokenId: number };
 
+/** What a write hands someone: what may open code, teams they join, powers. */
+type Given = { code: CodeOpeners; joins?: readonly number[]; powers?: Granted };
+
 /**
  * What a token gives is given by the account that made it, as that account is now: `given` opens no
- * repository, or its maker may give those (still on, still managing sign-in). A token outlives what was
- * true when it was made: a team or the default access may have been opened to code since.
+ * repository, no team someone leads and no power, or its maker may give those itself (still on, still
+ * managing sign-in). A token outlives what was true when it was made: a team or the default access may have
+ * been opened to code since, a team may have a lead, an account may have become an owner's.
+ * Modules aren't asked: one is a seat, not a power.
  */
-async function assertMakerMayGive(tx: Tx, actor: ScimActor, given: CodeOpeners, what: string): Promise<void> {
-  if ((await reposOpenedBy(given, tx)).length === 0) return;
+async function assertMakerMayGive(tx: Tx, actor: ScimActor, given: Given, what: string): Promise<void> {
+  const powers: Granted = { owner: false, permissions: [], teams: [], ...given.powers, modules: [] };
+  const powerless = !powers.owner && powers.permissions.length === 0 && powers.teams.every((t) => t.permissions.length === 0);
+  if (powerless && !(await hasLead(tx, given.joins ?? [])) && (await reposOpenedBy(given.code, tx)).length === 0) return;
   const [row] = await tx
     .select({ maker: users })
     .from(scimTokens)
     .innerJoin(users, eq(users.id, scimTokens.createdBy))
     .where(and(eq(scimTokens.id, actor.tokenId), isNull(scimTokens.revokedAt), isNull(users.disabledAt)));
   const maker = row && (await withAccess(row.maker, tx));
-  if (maker && can(maker, "manageAuth") && (await mayGiveCode(maker, given, tx))) return;
-  throw new ScimError(403, `${what} reads repositories the account that made this token may not give: make a new token with one that manages the server or reads them`);
+  if (maker && can(maker, "manageAuth")) {
+    if (!(await mayGiveCode(maker, given.code, tx))) throw new ScimError(403, `${what} reads repositories the account that made this token may not give: make a new token with one that manages the server or reads them`);
+    if (mayHandOut(maker, powers) && (await mayJoin(maker, given.joins ?? [], null, tx))) return;
+  }
+  throw new ScimError(403, `${what} gives more than the account that made this token may give: make a new token with an owner`);
+}
+
+/** Any of these teams has a lead, who reads the time of whoever is in it. */
+async function hasLead(tx: Tx, teamIds: readonly number[]): Promise<boolean> {
+  if (teamIds.length === 0) return false;
+  const [led] = await tx.select({ id: teamMembers.teamId }).from(teamMembers).where(and(inArray(teamMembers.teamId, [...teamIds]), eq(teamMembers.role, "lead"))).limit(1);
+  return Boolean(led);
 }
 
 const takenName = () => new ScimError(409, "userName is taken", "uniqueness");
@@ -217,7 +234,7 @@ export async function createUser(actor: ScimActor, body: Json): Promise<User> {
       return await getDb().transaction(async (tx) => {
         const provider = await heldProvider(tx, actor.provider.id);
         const access = await accessFor(provider, [], tx);
-        await assertMakerMayGive(tx, actor, { roleIds: access.roleId === null ? [] : [access.roleId], teamIds: access.teamIds }, "The default access");
+        await assertMakerMayGive(tx, actor, { code: { roleIds: access.roleId === null ? [] : [access.roleId], teamIds: access.teamIds }, joins: access.teamIds, powers: await grantedBy(access, tx) }, "The default access");
         const [u] = await tx
           .insert(users)
           .values({
@@ -276,7 +293,7 @@ export async function deactivate(u: User): Promise<User> {
 /**
  * Applies what a PUT or PATCH sets, all of it or nothing: the fields, this provider's sign-in link
  * (it follows a new externalId, and a pending one a new userName), and active (turning off goes
- * through the owner lock). Whoever its link leads to, or gets it back on, reads what the account reads.
+ * through the owner lock). Whoever its link leads to, or gets it back on, holds and reads what the account does.
  */
 export async function updateUser(actor: ScimActor, u: User, f: UserFields): Promise<{ user: User; deactivated: boolean; reactivated: boolean }> {
   if (f.userName && f.userName.toLowerCase() !== (u.scimUserName ?? "").toLowerCase()) await assertFreeUserName(f.userName, u.id);
@@ -309,7 +326,7 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
         const moved = held.length ? await tx.update(userIdentities).set({ subject: relink }).where(and(link, inArray(userIdentities.subject, held))).returning({ id: userIdentities.id }) : [];
         opened ||= moved.length > 0;
       }
-      if (opened || (f.active === true && user.disabledAt)) await assertMakerMayGive(tx, actor, await codeOpenersOf(user, tx), "This account");
+      if (opened || (f.active === true && user.disabledAt)) await assertMakerMayGive(tx, actor, { code: await codeOpenersOf(user, tx), powers: grantedOf(await withAccess(user, tx)) }, "This account");
       if (turnsOff) return { user: await turnOff(tx, u.id), deactivated: true, reactivated: false };
       if (f.active === true && user.disabledAt) {
         [user] = await tx.update(users).set({ disabledAt: null }).where(eq(users.id, u.id)).returning();
@@ -393,7 +410,7 @@ async function addMembers(tx: Tx, actor: ScimActor, teamId: number, ids: number[
   const there = await tx.select({ id: teamMembers.userId }).from(teamMembers).where(and(eq(teamMembers.teamId, teamId), inArray(teamMembers.userId, ids))).orderBy(asc(teamMembers.userId)).for("update");
   const fresh = ids.filter((id) => !there.some((m) => m.id === id));
   if (fresh.length === 0) return;
-  await assertMakerMayGive(tx, actor, { roleIds: [], teamIds: [teamId] }, "This group");
+  await assertMakerMayGive(tx, actor, { code: { roleIds: [], teamIds: [teamId] }, joins: [teamId] }, "This group");
   await tx.insert(teamMembers).values(fresh.map((userId) => ({ teamId, userId, role: "member" }))).onConflictDoNothing();
 }
 

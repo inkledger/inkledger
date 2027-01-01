@@ -10,6 +10,7 @@ import type { HttpBindings } from "@hono/node-server";
 import { TRPCError } from "@trpc/server";
 import { getHTTPStatusCodeFromError } from "@trpc/server/http";
 import { and, eq, isNull, lt, or } from "drizzle-orm";
+import { breakGlassOwner } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { mailAddinKeys, mails, settings, users, type User } from "@db/schema";
 import { z } from "zod";
@@ -17,6 +18,7 @@ import { CopyError, copyMode, copyUploadMaxBytes, keepCopy } from "./copies";
 import { appRouter } from "../router";
 import { addinKeyHash } from "../routers/mails";
 import { withLocale } from "../lib/i18n";
+import { ssoEnforced } from "../sso/store";
 import { t } from "@contracts/i18n";
 
 const BASE = "/api/outlook";
@@ -144,7 +146,7 @@ ${overrides("1.5", true)}
 /** How stale a key's "last used" may get before a call notes it again. */
 const KEY_USE_NOTED_MS = 5 * 60_000;
 
-/** The key's owner, if the key is valid (its use noted). */
+/** The key's owner, if the key is valid (its use noted); while single sign-on is enforced, only an account whose session would count too, as for agent keys. */
 async function keyUser(c: Context): Promise<User | null> {
   const key = c.req.header("authorization")?.match(/^Bearer (ikl_ol_[\w-]{20,})$/)?.[1];
   if (!key) return null;
@@ -155,6 +157,7 @@ async function keyUser(c: Context): Promise<User | null> {
     .innerJoin(users, eq(users.id, mailAddinKeys.userId))
     .where(and(eq(mailAddinKeys.keyHash, addinKeyHash(key)), isNull(users.disabledAt)));
   if (!row || row.user.mustChangePassword) return null;
+  if (row.user.authSource === "local" && !breakGlassOwner(row.user) && (await ssoEnforced())) return null;
   // Noted to the minute or so: a pane calls several routes per mail, and each needn't write.
   const now = Date.now();
   await db

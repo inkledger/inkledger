@@ -253,4 +253,19 @@ it("a team lead sees only its teams' people, read only; an IT admin none", async
       sent.mockRestore();
     }
   });
+
+  it("a team with a lead is removed only by who may take its lead out: managing teams removes the others", async () => {
+    await account("tess", "member", '["manageTeams"]');
+    const tess = await callerOf(id.tess);
+    const [led, free, other] = [await admin.teams.create({ name: "Led" }), await admin.teams.create({ name: "Free" }), await admin.teams.create({ name: "Other" })];
+    await admin.teams.setMember({ teamId: led.id, userId: id.cy, role: "lead" });
+    const there = () => q("SELECT name FROM teams WHERE id IN (?, ?, ?) ORDER BY name", led.id, free.id, other.id);
+    await expect(tess.teams.remove({ id: led.id })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await there()).toEqual([{ name: "Free" }, { name: "Led" }, { name: "Other" }]);
+    expect(await q("SELECT user_id, role FROM team_members WHERE team_id = ?", led.id)).toEqual([{ user_id: id.cy, role: "lead" }]);
+    await tess.teams.remove({ id: free.id });
+    await admin.teams.remove({ id: led.id });
+    await admin.teams.remove({ id: other.id });
+    expect(await there()).toEqual([]);
+  });
 });

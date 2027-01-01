@@ -123,7 +123,7 @@ describe("SCIM user updates", () => {
   });
 
   it("a full update that also turns off the last owner changes nothing", async () => {
-    const made = await sim.okta.create({ userName: "solo@example.com" });
+    const made = await sim.okta.create({ userName: "solo@example.com", externalId: "oid-solo" });
     const id = Number(made.body?.id);
     await q("UPDATE users SET disabled_at = 1 WHERE role = 'admin' AND id <> ?", id);
     await q("UPDATE users SET role = 'admin', disabled_at = NULL WHERE id = ?", id);
@@ -292,5 +292,92 @@ describe("SCIM tokens", () => {
     expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_events WHERE actor_kind = 'scim' AND action LIKE 'scim.%'"))[0].n).toBeGreaterThan(0);
     await q("UPDATE scim_tokens SET revoked_at = 1 WHERE provider_id = ?", providerId);
     expect((await sim.send("GET", "/Users")).status).toBe(401);
+  });
+});
+
+describe("what a token may give is what its maker may", () => {
+  const MAKER_SHORT = "gives more than the account that made this token may give: make a new token with an owner";
+  let itAdmin: number;
+  let owner: number;
+  let provider: number;
+  let idp: ReturnType<typeof import("../sso/simulators/scim").scimSimulator>;
+
+  const maker = async (name: string, role: "it-admin" | "owner") =>
+    (await q<{ id: number }>("INSERT INTO users (username, display_name, role, role_id, created_at) SELECT ?, ?, ?, id, 1 FROM roles WHERE key = ? RETURNING id", name, name, role === "owner" ? "admin" : "member", role))[0].id;
+  /** From here on the provider's token is one this account made. */
+  const madeBy = (id: number) => q("UPDATE scim_tokens SET created_by = ? WHERE provider_id = ?", id, provider);
+  const made = async (userName: string, externalId: string) => {
+    const out = await idp.okta.create({ userName, externalId });
+    expect(out.status).toBe(201);
+    return Number(out.body?.id);
+  };
+  const relink = (id: number, value: string) => idp.send("PATCH", `/Users/${id}`, { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Replace", path: "externalId", value }] });
+  const subject = async (id: number) => (await q<{ subject: string }>("SELECT subject FROM user_identities WHERE user_id = ?", id))[0].subject;
+  const off = async (id: number) => (await q<{ off: boolean }>("SELECT disabled_at IS NOT NULL AS off FROM users WHERE id = ?", id))[0].off;
+  const refusal = { status: 403, body: { detail: expect.stringContaining(MAKER_SHORT) as unknown } };
+
+  beforeAll(async () => {
+    itAdmin = await maker("maker-it", "it-admin");
+    owner = await maker("maker-owner", "owner");
+    [{ id: provider }] = await q<{ id: number }>("INSERT INTO identity_providers (kind, name, issuer, created_at) VALUES ('oidc', 'Given', 'https://idp.example/given', 1) RETURNING id");
+    const secret = "ikl_scim_given-token-0123456789abcdef";
+    await q("INSERT INTO scim_tokens (provider_id, token_hash, label, created_by, created_at) VALUES (?, ?, 'given', ?, 1)", provider, (await import("../lib/hash")).sha256Hex(secret), itAdmin);
+    idp = (await import("../sso/simulators/scim")).scimSimulator(call, secret);
+  });
+
+  it("an account holding the owner role: relinked or turned back on only by an owner's token, turned off by either", async () => {
+    await madeBy(itAdmin);
+    const id = await made("chief@example.com", "ext-chief");
+    await q("UPDATE users SET role = 'admin', role_id = (SELECT id FROM roles WHERE key = 'owner') WHERE id = ?", id);
+    expect(await relink(id, "ext-other")).toMatchObject(refusal);
+    expect(await subject(id)).toBe("ext-chief");
+    expect((await idp.entra.setActive(String(id), false)).status).toBe(200);
+    expect(await off(id)).toBe(true);
+    expect(await idp.entra.setActive(String(id), true)).toMatchObject(refusal);
+    expect(await off(id)).toBe(true);
+
+    await madeBy(owner);
+    expect((await idp.entra.setActive(String(id), true)).status).toBe(200);
+    expect(await off(id)).toBe(false);
+    expect((await relink(id, "ext-other")).status).toBe(200);
+    expect(await subject(id)).toBe("ext-other");
+    expect((await idp.entra.setActive(String(id), false)).status).toBe(200);
+    expect(await off(id)).toBe(true);
+  });
+
+  it("an account without powers is relinked, turned off and back on with an IT admin's token", async () => {
+    await madeBy(itAdmin);
+    const id = await made("plain@example.com", "ext-plain");
+    expect((await relink(id, "ext-plain-2")).status).toBe(200);
+    expect(await subject(id)).toBe("ext-plain-2");
+    expect((await idp.entra.setActive(String(id), false)).status).toBe(200);
+    expect((await idp.entra.setActive(String(id), true)).status).toBe(200);
+    expect(await off(id)).toBe(false);
+  });
+
+  it("a team with a lead takes members only by an owner's token", async () => {
+    await madeBy(itAdmin);
+    const id = await made("member@example.com", "ext-member");
+    const group = Number((await idp.entra.createGroup("Led team", "grp-led")).body?.id);
+    const [{ id: lead }] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES ('team-leader', 'L', 1) RETURNING id");
+    await q("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, 'lead')", group, lead);
+    const members = () => q("SELECT user_id FROM team_members WHERE team_id = ? AND role = 'member'", group);
+    expect(await idp.entra.addMember(String(group), String(id))).toMatchObject(refusal);
+    expect(await members()).toEqual([]);
+    await madeBy(owner);
+    expect((await idp.entra.addMember(String(group), String(id))).status).toBe(200);
+    expect(await members()).toEqual([{ user_id: id }]);
+  });
+
+  it("a default access that sees team time makes accounts only with an owner's token", async () => {
+    await madeBy(itAdmin);
+    await q("UPDATE identity_providers SET default_access = ? WHERE id = ?", JSON.stringify({ permissions: ["viewTeamTime"], teamIds: [] }), provider);
+    const create = () => idp.okta.create({ userName: "viewer@example.com", externalId: "ext-viewer" });
+    const rows = () => q("SELECT permissions FROM users WHERE scim_user_name = 'viewer@example.com'");
+    expect(await create()).toMatchObject(refusal);
+    expect(await rows()).toEqual([]);
+    await madeBy(owner);
+    expect((await create()).status).toBe(201);
+    expect(await rows()).toEqual([{ permissions: JSON.stringify(["viewTeamTime"]) }]);
   });
 });

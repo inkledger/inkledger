@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, vi } from "vitest";
 
+import { t } from "@contracts/i18n";
+
 process.env.DATABASE_URL = ":memory:";
 
 /** Raw SQL on the test database (Postgres, "?" placeholders). */
@@ -28,6 +30,22 @@ vi.stubGlobal(
     return json({ errorMessages: [`unmocked ${url}`] }, 500);
   }),
 );
+
+/** Run once, after the next password that checks out and before the sign-in goes on. */
+const afterCheck = vi.hoisted(() => ({ run: null as null | (() => Promise<void>) }));
+vi.mock("../lib/password", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../lib/password")>();
+  return {
+    ...real,
+    verifyPassword: async (...args: Parameters<typeof real.verifyPassword>) => {
+      const ok = await real.verifyPassword(...args);
+      const run = afterCheck.run;
+      afterCheck.run = null;
+      if (ok) await run?.();
+      return ok;
+    },
+  };
+});
 
 type Router = typeof import("../router").appRouter;
 type Ctx = import("../context").TrpcContext;
@@ -272,7 +290,49 @@ describe("auth: sessions, cookies, login hardening", () => {
     });
   });
 
+  describe("a sign-in and a password change at once", () => {
+    const held = async (userId: number) =>
+      (await q("SELECT (SELECT count(*) FROM sessions WHERE user_id = ?)::int AS sessions, (SELECT count(*) FROM remembered_devices WHERE user_id = ?)::int AS devices", userId, userId))[0];
+
+    it("a plain sign-in makes one session and one remembered device", async () => {
+      const u = await account("steady");
+      await login(anon(), { username: "steady" });
+      expect(await held(u.id)).toEqual({ sessions: 1, devices: 1 });
+    });
+
+    it("a password changed while the old one is being checked leaves no session of that sign-in, and answers 401", async () => {
+      const u = await account("changing");
+      const own = await session({ username: "changing" });
+      let left: unknown;
+      afterCheck.run = async () => {
+        await appRouter.createCaller(own).auth.changePassword({ current: PASSWORD, next: "another long password" });
+        left = await held(u.id);
+      };
+      const late = anon();
+      await expect(appRouter.createCaller(late).auth.login({ username: "changing", password: PASSWORD })).rejects.toMatchObject({ code: "UNAUTHORIZED", message: t("server.auth.changedMeanwhile") });
+      expect(late.resHeaders.get("set-cookie")).toBeNull();
+      expect(left).toBeDefined();
+      expect(await held(u.id)).toEqual(left);
+      expect(await login(anon(), { username: "changing", password: "another long password" })).toMatch(/ikl_session=/);
+    });
+  });
+
   describe("invites and account management", () => {
+    it("a link a manager made no longer opens an account that now manages accounts; an owner's does", async () => {
+      await account("keeper3", { permissions: '["manageUsers"]' });
+      const k = appRouter.createCaller(await session({ username: "keeper3" }));
+      const owner = appRouter.createCaller(await session());
+      const token = (link: string) => link.split("/invite/")[1];
+      const made = await k.users.invite({ username: "deputy", displayName: "Deputy", role: "member", permissions: [] });
+      await owner.users.setAccess({ id: made.user.id, role: "member", permissions: ["manageUsers"] });
+      const old = { token: token(made.link) };
+      await expect(appRouter.createCaller(anon()).auth.invite(old)).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(appRouter.createCaller(anon()).auth.acceptInvite({ ...old, password: PASSWORD })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(await q("SELECT password_hash FROM users WHERE id = ?", made.user.id)).toEqual([{ password_hash: null }]);
+      const again = await owner.users.reinvite({ id: made.user.id });
+      await expect(appRouter.createCaller(anon()).auth.acceptInvite({ token: token(again.link), password: PASSWORD })).resolves.toMatchObject({ username: "deputy" });
+    });
+
     const admin = () => session();
 
     it("an admin invites someone with permissions; the link sets their password once and signs them in", async () => {
@@ -702,6 +762,14 @@ describe("auth: sessions, cookies, login hardening", () => {
     expect(old.resHeaders.get("set-cookie")).toMatch(/ikl_session=/);
     const [row] = await q<{ expires_at: number }>("SELECT expires_at FROM sessions WHERE id = ?", s.sessionId);
     expect(row.expires_at).toBeGreaterThan(Date.now() + 20 * 24 * 3600_000);
+  });
+
+  it("a JSON body over 1 MB answers 413", async () => {
+    const send = (size: number) => app.request("/api/trpc/auth.logout", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ json: "a".repeat(size) }) });
+    const big = await send(1024 * 1024);
+    expect(big.status).toBe(413);
+    expect(await big.json()).toEqual({ error: "Payload Too Large" });
+    expect((await send(1024)).status).toBe(200);
   });
 
   it("refuses unparseable or opaque origins on state-changing requests", async () => {

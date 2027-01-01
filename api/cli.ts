@@ -40,8 +40,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "@db/schema";
 import * as relations from "@db/relations";
 import { env } from "./lib/env";
-import { signOutEverywhere, userByUsername } from "./queries/accounts";
-import { revokeAgentKeysOf } from "./agent/keys";
+import { endKeysOf, signOutEverywhere, userByUsername } from "./queries/accounts";
 import { releaseClosuresFrom } from "./modules/closures";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { hashPassword, temporaryPassword } from "./lib/password";
@@ -110,7 +109,7 @@ async function resetPassword(username: string | undefined) {
     .set({ passwordHash: await hashPassword(password), mustChangePassword: 1, disabledAt: null, ...(sso ? { authSource: "local", breakGlass: 1 } : {}) })
     .where(eq(users.id, user.id));
   await signOutEverywhere(user.id);
-  await revokeAgentKeysOf(user.id);
+  await endKeysOf(user.id);
   await recordCli("users.resetPassword", { username: user.username }, user.id);
   if (sso) await recordCli("users.setBreakGlass", { username: user.username, breakGlass: true }, user.id);
   if (user.disabledAt) await recordCli("users.setDisabled", { username: user.username, disabled: false }, user.id);

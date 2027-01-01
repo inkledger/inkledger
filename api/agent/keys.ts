@@ -1,7 +1,7 @@
 // Agent keys (docs/work/agent-mcp.md): a key the native app keeps in the Keychain, one per
 // server it links, so an agent can read the user's issues through /api/agent/v1 and, when the
 // user allowed it when linking, write their issue work (scope work:write). Only its hash is kept. A key opens nothing once revoked, once its account is turned off, or while
-// the account must set a new password (an admin's reset revokes them all: revokeAgentKeysOf).
+// the account must set a new password (an admin's reset revokes them all: endKeysOf, api/queries/accounts.ts).
 import { randomBytes } from "node:crypto";
 import { and, eq, isNull, lt, or } from "drizzle-orm";
 import { agentKeys, users, type User } from "@db/schema";
@@ -56,12 +56,4 @@ export async function agentKeyUser(authorization: string | null | undefined, now
     .set({ lastUsedAt: new Date(now) })
     .where(and(eq(agentKeys.id, row.id), or(isNull(agentKeys.lastUsedAt), lt(agentKeys.lastUsedAt, new Date(now - 60_000)))));
   return { user: row.user, keyId: row.id, scopes: scopesOf(row.scopes) };
-}
-
-/** Every live key of the account stops (an admin reset its password). */
-export async function revokeAgentKeysOf(userId: number): Promise<void> {
-  await getDb()
-    .update(agentKeys)
-    .set({ revokedAt: new Date() })
-    .where(and(eq(agentKeys.userId, userId), isNull(agentKeys.revokedAt)));
 }

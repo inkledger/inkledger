@@ -1,6 +1,6 @@
 # Single sign-on and SCIM
 
-How people sign in through your identity provider, how accounts are made and turned off by it, and how the server stays reachable when the provider fails. Settings → Single sign-on (permission `manageAuth`: owners and IT admins). A provider's group map and default access can't hand out more than the person editing it holds: an IT admin can't map a group to the owner role.
+How people sign in through your identity provider, how accounts are made and turned off by it, and how the server stays reachable when the provider fails. Settings → Single sign-on (permission `manageAuth`: owners and IT admins). A provider's group map and default access can't hand out more than the person editing it may give in Settings → Users: an IT admin can't map a group to the owner role, to a permission it lacks, to `manageUsers` or `manageAuth` (nor to a role holding them: only an owner gives those), nor to a team someone else leads, whose lead would read the time of whoever joins. A provider that already hands out more than that is changed or removed only by an owner, and so is one an owner or an account manager signs in through, for removal.
 
 ## What is supported
 
@@ -46,7 +46,7 @@ Settings shows them per provider, with copy buttons.
 ## Accounts
 
 - **Linked by subject, never by email.** An account belongs to the provider's stable subject (`sub`, or the NameID). An existing local account with the same address is not taken over; the new one gets its own username.
-- **At first sign-in (JIT, optional):** an unknown person gets an account with no password, its access from the group map; when no group matches, the default role. The default access never includes the owner role or an owner-only permission. Only a group mapped explicitly to the owner role makes an owner.
+- **At first sign-in (JIT, optional):** an unknown person gets an account with no password, its access from the group map; when no group matches, the default role. The default access never includes the owner role, an owner-only permission or a role holding one. Only a group mapped explicitly to the owner role makes an owner.
 - **Access is re-evaluated at every sign-in** for accounts made by single sign-on. Team membership follows the teams named in the map (leads set by an admin stay). A team the map and the default access no longer name is left at once by the provider's accounts, placed there by hand or not (nothing tells the two apart, and a team may open code); removing the provider does the same. The last owner (or last break-glass owner while enforcing) keeps the owner role.
 - **Reading code** (Settings → Repositories) needs a sign-in through the provider in the last 7 days, for the accounts SCIM doesn't manage: someone who left the company stops reading within a week. Issues and time are not affected. Accounts SCIM manages read code while their provider is on and has a token in use.
 - **Without JIT,** only accounts provisioned by SCIM or linked before can sign in.
@@ -63,7 +63,7 @@ Create a token in Settings (shown once; only its hash is kept), and give the pro
 - The **last owner can't be turned off**, nor the last break-glass owner while enforcing (400, `mutability`).
 - SCIM sees only the accounts it provisioned: it can't read or change a local account.
 - `/Groups` are teams: created, renamed, deleted, members added and removed. Only accounts the token's provider provisioned are placed; team leads stay. A group whose people are all another provider's is not found.
-- What opens a repository's code to someone (a member added to a team that reads it, a new account whose default access does, an account that reads it turned on again or given another `userName` or `externalId` to sign in with) is given in the name of whoever made the token, as they are now: 403 unless that account is on, manages sign-in, and manages the server or reads those repositories. Make a new token when it leaves.
+- What a write gives someone is given in the name of whoever made the token, as they are now: 403 unless that account is on, manages sign-in, and could give the same in Settings → Users. It is asked when a member joins a team that has a lead or reads a repository, when a new account's default access holds a permission or reads one, and when an account that holds a permission, leads a team or reads code is turned on again or given another `userName` or `externalId` to sign in with. Turning an account off is never held to it. Make the token with an owner, and a new one when they leave.
 - `meta.location` and the `Location` header of a created resource are absolute URLs under `PUBLIC_URL` (`<PUBLIC_URL>/scim/v2/Users/<id>`), as RFC 7644 expects. While `PUBLIC_URL` is unset they are the path alone (`/scim/v2/Users/<id>`): set it for strict clients.
 
 Every SCIM write is in the [audit log](audit.md) with the actor kind `scim` and the token's id, a refused one too: an invalid payload, a name already taken, an account SCIM can't see or the last owner is written under the action it would have been, with the outcome `denied` and only the answer's status and `scimType` (never the payload). A request without a valid token (401) and reads are not written.
@@ -76,7 +76,7 @@ Enforcing a provider means password sign-in is refused for everyone except **bre
 - remembered devices of other accounts don't resume (they go through the provider);
 - invites, invite links, password resets and Jira activation are refused, except for break-glass accounts;
 - enforcement is **refused while no break-glass owner exists**, and the last one can't be turned off or lose the flag while enforcing;
-- agent keys of accounts with a password stop, as their sessions do, except those of break-glass owners;
+- agent keys and Outlook add-in keys of accounts with a password stop, as their sessions do, except those of break-glass owners;
 - turning the provider off ends enforcement.
 
 **Last resort** (the provider is down and no break-glass password is known): on the server, `node dist/cli.js reset-password <username>` (Docker: `docker exec inkledger node dist/cli.js reset-password <username>`) prints a temporary password and makes the account local and break-glass, so it can sign in whatever enforcement says. Undo the flag in Settings → Users afterwards.

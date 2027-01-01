@@ -5,7 +5,7 @@ import { sha256Hex } from "../lib/hash";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import { codeRepositoryAccess, invites, rememberedDevices, roleAssignments, roles, serverSettings, sessions, teamMembers, teams, users, type RoleRow, type User } from "@db/schema";
+import { agentKeys, codeRepositoryAccess, invites, mailAddinKeys, rememberedDevices, roleAssignments, roles, serverSettings, sessions, settings, teamMembers, teams, users, type RoleRow, type User } from "@db/schema";
 import { DEFAULT_ADMIN, INVITE_DAYS, withImplied, OWNER_ONLY_PERMISSIONS, PERMISSIONS, type Permission, type Role, type RoleScope, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { env } from "../lib/env";
@@ -193,6 +193,9 @@ export function within(by: Account, granted: Granted): boolean {
 /** Holds a power only an owner hands out (OWNER_ONLY_PERMISSIONS), on the server or in a team. */
 export const holdsOwnerOnly = (g: Granted) =>
   g.owner || g.permissions.some((p) => (OWNER_ONLY_PERMISSIONS as readonly string[]).includes(p)) || g.teams.some((t) => t.permissions.some((p) => (OWNER_ONLY_PERMISSIONS as readonly string[]).includes(p)));
+
+/** `by` may hand someone `granted`, or act on whoever holds it: within what it holds, and nothing only an owner hands out unless it is one. */
+export const mayHandOut = (by: Account, granted: Granted): boolean => within(by, granted) && (by.access.owner || !holdsOwnerOnly(granted));
 
 /** Permissions as stored: known ones only, in a stable order. */
 export const storedPermissions = (granted: readonly unknown[]) => JSON.stringify(PERMISSIONS.filter((p) => granted.some((g) => isPermission(g) && g === p)));
@@ -449,6 +452,19 @@ export async function signOutEverywhere(userId: number, keepSessionId?: string |
   });
 }
 
+/**
+ * What opens the account besides a sign-in stops (its password was reset): agent keys, the Outlook
+ * add-in's key, links shared so far. Turned off or waiting for a new password, they open nothing already;
+ * this is what keeps them from coming back with the account.
+ */
+export async function endKeysOf(userId: number): Promise<void> {
+  await getDb().transaction(async (tx) => {
+    await tx.update(agentKeys).set({ revokedAt: new Date() }).where(and(eq(agentKeys.userId, userId), isNull(agentKeys.revokedAt)));
+    await tx.delete(mailAddinKeys).where(eq(mailAddinKeys.userId, userId));
+    await tx.update(settings).set({ shareLinkGeneration: sql`${settings.shareLinkGeneration} + 1` }).where(eq(settings.userId, userId));
+  });
+}
+
 /** Remembered devices and invite links past their date: nothing opens with them any more, so they go (with the sessions' purge). */
 export async function purgeExpiredAccess(now = Date.now()): Promise<{ devices: number; invites: number }> {
   const db = getDb();
@@ -488,7 +504,7 @@ export async function inviteUser(token: string): Promise<{ inviteId: string; use
   const maker = found ? await withAccess(found) : null;
   // Its maker must still be able to make it: on, managing accounts, holding what the account has, reading the repositories it reads.
   // A maker gone (erased: created_by set null) vouches for nothing.
-  if (!maker || (maker.disabledAt || !can(maker, "manageUsers") || !within(maker, grantedOf(await withAccess(row.user))) || !(await mayGiveCode(maker, await codeOpenersOf(row.user))))) return null;
+  if (!maker || (maker.disabledAt || !can(maker, "manageUsers") || !mayHandOut(maker, grantedOf(await withAccess(row.user))) || !(await mayGiveCode(maker, await codeOpenersOf(row.user))))) return null;
   return { inviteId: id, user: row.user };
 }
 

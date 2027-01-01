@@ -15,8 +15,12 @@ export const BACKUPS_PATH = "/api/backups";
 export function registerBackupRoutes(app: Hono<{ Bindings: HttpBindings }>) {
   app.get(`${BACKUPS_PATH}/:name`, async (c) => {
     const who = await restUser(c.req.raw, "downloadBackups");
-    if ("status" in who) return c.json({ error: who.error }, who.status);
+    const from = { req: c.req.raw, remoteAddress: c.env?.incoming?.socket?.remoteAddress };
     const name = c.req.param("name");
+    if ("status" in who) {
+      if (who.lacking) await record({ ...from, user: who.lacking }, "backup.download", { target: { type: "backup" }, outcome: "denied" });
+      return c.json({ error: who.error }, who.status);
+    }
     // Only a backup the folder lists, by its exact name: never a path.
     const found = listBackups().find((b) => b.name === name);
     if (!found) return c.json({ error: "Not found" }, 404);
@@ -28,7 +32,7 @@ export function registerBackupRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     };
     // A HEAD (answered by this route) takes nothing away: no download recorded, and no file opened for a body dropped unread.
     if (c.req.method === "HEAD") return new Response(null, { headers });
-    await record({ req: c.req.raw, remoteAddress: c.env?.incoming?.socket?.remoteAddress, user: who.user }, "backup.download", { target: { type: "backup", id: found.name }, after: { name: found.name, size: found.size } });
+    await record({ ...from, user: who.user }, "backup.download", { target: { type: "backup", id: found.name }, after: { name: found.name, size: found.size } });
     return fileResponse(c.req.method, path.join(backupDir(), found.name), headers);
   });
 }

@@ -235,6 +235,7 @@ export const server = {
     inviteInvalid: "This invite link has expired or was already used. Ask an admin for a new one.",
     noAccountToActivate: "No account to activate with this Jira login. Ask an admin for an invite.",
     alreadyActivated: "This account is already active: sign in with its username and password.",
+    changedMeanwhile: "This account changed while you were signing in: sign in again.",
     lastAdmin: "The server needs at least one active owner.",
     notYourself: "You can't do this to your own account.",
     jiraAccountInUse: "This Jira account is already connected to another inkledger account.",
@@ -242,6 +243,9 @@ export const server = {
   sso: {
     ownerIdentity: "Accounts sign in through this provider: only an owner changes what it is known by.",
     mapOpensCode: "With this change, people who sign in through this provider could read repositories your account doesn't: taking out or moving a group counts too, as do the scopes and the claim its groups come from. Ask whoever manages the server.",
+    mapBeyondYou: "The groups or the default access give more than your account may give to people in Settings › Accounts: ask an owner.",
+    mapLedTeam: "The groups or the default access put people in a team someone else leads, and its lead would read their time: ask an owner.",
+    providerBeyondYou: "People hold more through this provider than your account may give: only an owner changes or removes it.",
     ownerScimToken: "Accounts sign in through an identity provider: only an owner makes a SCIM token.",
     useProvider: "This account signs in through single sign-on: use the provider's button on the sign-in page.",
     lastBreakGlass: "Single sign-on is enforced: at least one owner must keep password sign-in (break-glass).",

@@ -1021,6 +1021,10 @@ export const settings = {
         revoke: "Revoked an agent key",
         revokeSelf: "Unlinked a server from a coding agent",
       },
+      mails: {
+        newAddinKey: "Made a key for the Outlook add-in",
+        revokeAddinKey: "Revoked the Outlook add-in's key",
+      },
       agentActivity: {
         setOn: "Turned measuring their work vs. Claude's on or off",
         setTesting: "Marked an app as testing (or not)",
@@ -1223,6 +1227,7 @@ export const settings = {
         acceptToken: "Activated a licence offline",
         removeLicense: "Removed a licence",
         uninstall: "Uninstalled a module",
+        upload: "Installed a module from a file",
         setEnabled: "Turned a module off or on",
         importProgress: "Imported module progress",
         configure: "Changed a module's settings",
@@ -1399,7 +1404,7 @@ export const settings = {
     download: "Download",
     downloadLabel: "Download {name}",
     restoreTitle: "Restore this backup?",
-    restoreBody: "All inkledger data (dev too) goes back to how it was then, and everyone is signed out on every device: only this session and this device stay, if your account is in the backup. I first save a copy of the current data, so you can go back.",
+    restoreBody: "All inkledger data (dev too) goes back to how it was then, and everyone is signed out on every device: only this session and this device stay, if your account is in the backup. Coding agents, the Outlook add-in and SCIM provisioning stop until they get a new key or token. I first save a copy of the current data, so you can go back.",
     offsite: {
       title: "Off-site copy",
       description: "Each backup, with the data folder (instance key, modules, downloads), also copied away from this server.",
@@ -1450,7 +1455,7 @@ export const settings = {
       showCopies: "Show the copies",
       copiesEmpty: "No copies off-site yet.",
       restoreTitle: "Restore this off-site copy?",
-      restoreBody: "It is downloaded and decrypted into the backups folder (its data folder archive beside it), then restored like a saved backup: all data goes back to then and everyone is signed out. I first save a copy of the current data, so you can go back.",
+      restoreBody: "It is downloaded and decrypted into the backups folder (its data folder archive beside it), then restored like a saved backup: all data goes back to then, everyone is signed out, and agent keys and SCIM tokens stop. I first save a copy of the current data, so you can go back.",
     },
     drill: {
       title: "Restore drill",

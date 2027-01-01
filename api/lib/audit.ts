@@ -248,7 +248,7 @@ export function recordProcedure(who: AuditRequest, action: string, details: Audi
  */
 export function recordSignIn(
   who: AuditRequest,
-  outcome: { ok: true; user: Pick<User, "id" | "username" | "displayName">; method: "password" | "remembered" | "invite" | "activation" | "sso" | "scim" } | { ok: false; username: string; method: "password" | "remembered" | "activation" | "sso" | "scim"; reason: string; userId?: number | null },
+  outcome: { ok: true; user: Pick<User, "id" | "username" | "displayName">; method: "password" | "remembered" | "invite" | "activation" | "sso" | "scim" } | { ok: false; username: string; method: "password" | "remembered" | "invite" | "activation" | "sso" | "scim"; reason: string; userId?: number | null },
 ): Promise<AuditEvent | null> {
   if (outcome.ok) {
     return record({ ...who, user: outcome.user }, "auth.signIn", { target: { type: "user", id: outcome.user.id, ownerUserId: outcome.user.id }, after: { method: outcome.method, username: outcome.user.username } });

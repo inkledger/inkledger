@@ -76,7 +76,14 @@ export const teamsRouter = createRouter({
   /** Gone with its places and the leads' role in it; the people stay. */
   remove: manage.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
     const team = await teamOf(input.id);
-    await getDb().delete(teams).where(eq(teams.id, team.id));
+    await getDb().transaction(async (tx) => {
+      // The team held: nobody becomes its lead meanwhile (a place in it waits for this).
+      await tx.select({ id: teams.id }).from(teams).where(eq(teams.id, team.id)).for("update");
+      // Its leads lose what they read with it: held to the guard, as taking each one out is.
+      const [led] = await tx.select({ id: teamMembers.userId }).from(teamMembers).where(and(eq(teamMembers.teamId, team.id), eq(teamMembers.role, "lead"))).limit(1);
+      if (led) await assertMayLead(ctx.user, team.id, tx);
+      await tx.delete(teams).where(eq(teams.id, team.id));
+    });
     ctx.audit.set({ target: teamTarget(team), before: { name: team.name }, after: null });
     return { ok: true };
   }),

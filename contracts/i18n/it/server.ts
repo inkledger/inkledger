@@ -235,6 +235,7 @@ export const server: Shape<typeof en> = {
     inviteInvalid: "Questo invito è scaduto o è già stato usato. Chiedine uno nuovo a un amministratore.",
     noAccountToActivate: "Nessun account da attivare con questo accesso Jira. Chiedi un invito a un amministratore.",
     alreadyActivated: "Questo account è già attivo: accedi con nome utente e password.",
+    changedMeanwhile: "Questo account è cambiato mentre accedevi: accedi di nuovo.",
     lastAdmin: "Il server deve avere almeno un proprietario attivo.",
     notYourself: "Non puoi farlo sul tuo stesso account.",
     jiraAccountInUse: "Questo account Jira è già collegato a un altro account inkledger.",
@@ -242,6 +243,9 @@ export const server: Shape<typeof en> = {
   sso: {
     ownerIdentity: "Ci sono account che accedono con questo provider: solo un proprietario può cambiare ciò che lo identifica.",
     mapOpensCode: "Con questa modifica chi accede con questo provider potrebbe leggere repository che il tuo account non legge: conta anche togliere o spostare un gruppo, come pure gli scope e il claim da cui arrivano i gruppi. Chiedi a chi gestisce il server.",
+    mapBeyondYou: "I gruppi o l'accesso predefinito danno più di quanto il tuo account possa dare in Impostazioni › Account: chiedi a un proprietario.",
+    mapLedTeam: "I gruppi o l'accesso predefinito mettono persone in un team guidato da altri, e chi lo guida leggerebbe il loro tempo: chiedi a un proprietario.",
+    providerBeyondYou: "Con questo provider alcune persone hanno più di quanto il tuo account possa dare: solo un proprietario lo cambia o lo rimuove.",
     ownerScimToken: "Ci sono account che accedono con un provider di identità: solo un proprietario può creare un token SCIM.",
     useProvider: "Questo account accede con il single sign-on: usa il pulsante del provider nella pagina di accesso.",
     lastBreakGlass: "Il single sign-on è obbligatorio: almeno un proprietario deve mantenere l'accesso con password (break-glass).",

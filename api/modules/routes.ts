@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { MODULES_FRAME_PATH, MODULES_PATH, MODULES_RUN_PATH } from "@contracts/modules";
 import { restUser } from "../context";
+import { record } from "../lib/audit";
 import { can, mayRunModule, userById, withAccess } from "../queries/accounts";
 import { extraKey } from "./keys";
 import { frameCsp, frameDocument, framedCode } from "./frame";
@@ -86,8 +87,20 @@ export function registerModuleRoutes(app: Hono<{ Bindings: HttpBindings }>) {
   app.post(`${MODULES_PATH}/upload`, async (c) => {
     // Modules are the server's: installing one is the store's business.
     const who = await restUser(c.req.raw, "manageStore");
-    if (!("user" in who)) return c.json({ error: who.error }, who.status);
-    const result = installBundle(await c.req.text(), { allowDowngrade: c.req.query("force") === "1" });
+    const from = { req: c.req.raw, remoteAddress: c.env?.incoming?.socket?.remoteAddress };
+    if (!("user" in who)) {
+      if (who.lacking) await record({ ...from, user: who.lacking }, "modules.upload", { target: { type: "modules" }, outcome: "denied" });
+      return c.json({ error: who.error }, who.status);
+    }
+    const forced = c.req.query("force") === "1";
+    const result = installBundle(await c.req.text(), { allowDowngrade: forced });
+    await record(
+      { ...from, user: who.user },
+      "modules.upload",
+      result.ok
+        ? { target: { type: "modules", id: result.id }, before: result.replaced ? { version: result.replaced } : null, after: { id: result.id, version: result.version, forced } }
+        : { target: { type: "modules" }, after: { forced, reason: result.reason }, outcome: "failed" },
+    );
     return result.ok ? c.json(result) : c.json(result, 400);
   });
 }

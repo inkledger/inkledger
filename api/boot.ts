@@ -109,7 +109,7 @@ app.use("/login", compress());
 // Paths only: a query (tRPC inputs: an invite's token) or a webhook's token never reaches the log.
 if (env.isProduction) app.use("/api/*", requestLog());
 // JSON RPC stays small; only attachment uploads may carry files.
-const smallBody = bodyLimit({ maxSize: 1024 * 1024 });
+const smallBody = bodyLimit({ maxSize: 1024 * 1024, onError: (c) => c.json({ error: "Payload Too Large" }, 413) });
 // A picture into an idea (contracts/ideaFiles.ts), with room for the multipart around it.
 const ideaFileBody = bodyLimit({
   maxSize: IDEA_FILE_MAX_BYTES + 64 * 1024,
