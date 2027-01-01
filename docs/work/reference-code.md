@@ -22,7 +22,8 @@ administrator's, and says so. The rest of the server imports it from `api/code/i
 
 ## Who may read
 - An administrator opens each repository to roles held on the whole server and to teams. Nobody else
-  reads it, the owner neither. It is asked again at every reading.
+  reads it, the owner neither. It is asked again at every reading, and read as it all was at one moment:
+  a team left and a repository opened to it just after don't add up.
 - Choosing them says how many people each role and team is, and how many in all, each once. It counts who
   can sign in, by the rule reading uses: not an invitation nobody took up, nor a local account while single
   sign-on is enforced. No role is "No role", not Member. The page gets numbers, never who they are.
@@ -75,11 +76,16 @@ stay the original ones. Every object of the archive is checked before it is used
   the repository), redirects not followed, no proxy, address checked by the server and pinned. The
   secret reaches git through a pipe: not an argument, an environment variable or a file. An SSH key is
   on disk (memory-backed where there is one) only while git needs it.
+- A git that fails over HTTPS is told of in inkledger's own words (`api/code/runner/causes.ts`): what the host
+  wrote is neither kept nor logged, and doesn't decide the cause. A default branch or a commit whose name
+  holds the secret is refused.
 
 ## Copies
 - The worker looks every 2 minutes, and at once after a change: a push is normally there within about 3
   minutes, the fetch included. A new copy is made when the branch or
-  the rules changed. It is made aside and switched at the end: the last good one stays readable.
+  the rules changed. It is made aside and switched at the end: the last good one stays readable. When making
+  it stops half way, an archive already brought further than the last good version is set aside, and that
+  version is given one of its own from what is on disk, without the host.
 - A branch with nothing in common with what was read before is not published: the administrator says
   whether it is still the same project.
 - The checked-out files are converted to UTF-8, so accents in older Windows files are found. History
@@ -198,6 +204,8 @@ repositories, nothing about what is deployed, text shown in UTF-8, no pipes.
 - **What is read goes to the user's own AI service** and stays in their local transcripts, as when
   working on a clone. The Desk's chat sends it to the model that person's chat uses.
 - A fork put at the old address shares the history and is not noticed.
+- A git host is sent the secret it is reached with, and could write it in the files and commits it serves. Give
+  one that is only for reading, and only for that host.
 - What a branch written again dropped is unreadable from the next successful look at its host: until then
   the last good copy is still the one read.
 - One runner node. Someone who is root on the server can read the copies and the secrets in use.
@@ -214,6 +222,9 @@ Against the same questions asked on a clone, the answers judged without knowing 
 On a Mac (an estimate for any other machine), with 3 GB for the runner and everyone asking at once: 20 people on two
 cores wait at most 5 seconds for a short reading; 30 people need four. Its memory stayed under 1 GB. Five
 history-wide searches at once on two cores: the last ends after about 5 minutes.
+
+What only a real Postgres shows (access taken away in each way there is while it is read, two administrators at
+once) is proven by `pnpm test:races`, in CI too.
 
 Tried with a real GitLab over HTTPS, on macOS. Not yet: SSH keys with a real host (only a test server), the app on
 Windows by hand, the times on a Linux server.
