@@ -10,6 +10,8 @@ export function recreateDatabase(run: Run, psql: (sql: string) => string[]): voi
 export function pgRestoreArgs(container: string, o?: { noAcl?: boolean }): string[];
 export function pgRestoreEndingAccessArgs(container: string, o?: { noAcl?: boolean }): string[];
 export function liveAccess(container: string, o?: { spawn?: Spawn }): string[] | null;
+export function accountsNow(container: string, o?: { spawn?: Spawn }): string[] | null;
+export function accountsBack(before: string[] | null, after: string[] | null): string | null;
 export function restoreDump(file: string, container: string, o?: { noAcl?: boolean; endAccess?: boolean; tag?: string; spawn?: Spawn }): void;
 export function newImages(run: Run, o: { image: string; sha: string; release?: string; buildArgs?: string[]; runnerImage?: string | null; runnerRelease?: string }): void;
 export function pruneImages(o: { repos: string[]; keep: string[]; cwd: string; spawn?: Spawn }): void;

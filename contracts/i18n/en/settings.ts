@@ -1410,7 +1410,7 @@ export const settings = {
     download: "Download",
     downloadLabel: "Download {name}",
     restoreTitle: "Restore this backup?",
-    restoreBody: "All inkledger data (dev too) goes back to how it was then, and everyone is signed out on every device: only this session and this device stay, if your account is in the backup. Coding agents, the Outlook add-in and SCIM provisioning stop until they get a new key or token. I first save a copy of the current data, so you can go back.",
+    restoreBody: "All inkledger data (dev too) goes back to how it was then, and everyone is signed out on every device: only this session and this device stay, if your account is in the backup. Accounts and passwords go back too: turn off again anyone turned off since. Coding agents, the Outlook add-in and SCIM provisioning stop until they get a new key or token. I first save a copy of the current data, so you can go back.",
     offsite: {
       title: "Off-site copy",
       description: "Each backup, with the data folder (instance key, modules, downloads), also copied away from this server.",
@@ -1461,7 +1461,7 @@ export const settings = {
       showCopies: "Show the copies",
       copiesEmpty: "No copies off-site yet.",
       restoreTitle: "Restore this off-site copy?",
-      restoreBody: "It is downloaded and decrypted into the backups folder (its data folder archive beside it), then restored like a saved backup: all data goes back to then, everyone is signed out, and agent keys and SCIM tokens stop. I first save a copy of the current data, so you can go back.",
+      restoreBody: "It is downloaded and decrypted into the backups folder (its data folder archive beside it), then restored like a saved backup: all data goes back to then, accounts and passwords too (turn off again anyone turned off since), everyone is signed out, and agent keys and SCIM tokens stop. I first save a copy of the current data, so you can go back.",
     },
     drill: {
       title: "Restore drill",

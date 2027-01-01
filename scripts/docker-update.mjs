@@ -28,7 +28,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { clusterFlag, parseArgs, singleUpdateSteps } from "./docker-cluster-plan.mjs";
-import { dumpTo, liveAccess, newImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
+import { accountsBack, accountsNow, dumpTo, liveAccess, newImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
 import { accessEnded } from "./lib/end-access.mjs";
 import { readApplied, rollbackNeedsRestore } from "./lib/migration-compat.mjs";
 
@@ -245,9 +245,12 @@ if (healthyMs === null || rehearse) {
     // Access taken away since the dump (or a database that can't say) stays away: everyone signs in again.
     const endAccess = accessEnded(accessThen, liveAccess(DB));
     if (endAccess) console.error("  Access changed since that dump: its sessions, keys, tokens and links end with it, everyone signs in again");
+    const accounts = accountsNow(DB);
     recreateDatabase(run, psql);
     console.log(`$ docker ${pgRestoreArgs(DB).join(" ")}`);
     restoreDump(dump, DB, { endAccess });
+    const back = accountsBack(accounts, accountsNow(DB));
+    if (back) console.error(back);
   }
   console.error(`↩ Back to ${IMAGE}:prev`);
   run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);

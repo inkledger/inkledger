@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Spawn, SpawnCall } from "../scripts/lib/docker-ops.mjs";
 import { END_ACCESS, LIVE_ACCESS, accessEnded } from "../scripts/lib/end-access.mjs";
-import { dumpTo, liveAccess, newImages, pgRestoreArgs, pgRestoreEndingAccessArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "../scripts/lib/docker-ops.mjs";
+import { accountsBack, accountsNow, dumpTo, liveAccess, newImages, pgRestoreArgs, pgRestoreEndingAccessArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "../scripts/lib/docker-ops.mjs";
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -104,6 +104,18 @@ describe("docker-ops", () => {
     expect(some.calls[0]?.opts.input).toBe(LIVE_ACCESS);
     expect(liveAccess("abc123", { spawn: recorder(() => ({ status: 0, stdout: "" })).spawn })).toEqual([]);
     expect(liveAccess("abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toBeNull();
+  });
+
+  it("accountsBack: names whoever a dump turns on again or gives an old password; says it in general when nobody can tell", () => {
+    const now = ["1 on aa boss", "2 off bb ann", "3 on cc bob", "4 off dd cleo", "5 on ee new"];
+    expect(accountsBack(now, ["1 on aa boss", "2 on bb ann", "3 on c0 bob", "4 off d0 cleo", "6 on ff gone"])?.split("\n")).toEqual([
+      expect.stringMatching(/^! Turned off since that dump, on again now: ann\. /),
+      expect.stringMatching(/^! Their password is the dump's again, not the one set since: bob\. /),
+    ]);
+    expect(accountsBack(now, now)).toBeNull();
+    expect(accountsBack(null, now)).toContain("turn off again whoever was turned off since");
+    expect(accountsNow("abc123", { spawn: recorder(() => ({ status: 0, stdout: "1 on aa boss\n" })).spawn })).toEqual(["1 on aa boss"]);
+    expect(accountsNow("abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toBeNull();
   });
 
   it("accessEnded: when something that opened no longer does, or nobody can say; what opened since doesn't count", () => {

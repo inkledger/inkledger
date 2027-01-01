@@ -59,6 +59,31 @@ export function liveAccess(container, { spawn = spawnSync } = {}) {
   return r.status === 0 ? (r.stdout ?? "").split("\n").filter(Boolean) : null;
 }
 
+/** Each account as it may sign in now ("id off|on <digest of its password> name"), or null when the database can't say. */
+export function accountsNow(container, { spawn = spawnSync } = {}) {
+  const sql = "SELECT id || ' ' || CASE WHEN disabled_at IS NULL THEN 'on' ELSE 'off' END || ' ' || md5(coalesce(password_hash, '')) || ' ' || coalesce(username, '#' || id) FROM users ORDER BY id";
+  const r = spawn("docker", ["exec", container, "psql", "--no-psqlrc", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "inkledger", "-Atc", sql], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  return r.status === 0 ? (r.stdout ?? "").split("\n").filter(Boolean) : null;
+}
+
+/**
+ * What to say after a dump took the database's place: accounts and passwords are the dump's, so whoever was
+ * turned off since is on again, and a password changed since is the old one. Null when there is nobody.
+ */
+export function accountsBack(before, after) {
+  if (!before || !after) return "! Accounts and passwords are the dump's: turn off again whoever was turned off since, and reset again any password reset since (Settings › Users)";
+  const read = (lines) => new Map(lines.map((l) => /^(\d+) (on|off) (\S+) (.*)$/.exec(l)).filter(Boolean).map(([, id, state, password, name]) => [id, { off: state === "off", password, name }]));
+  const then = read(before);
+  const on = [...read(after)].filter(([id, a]) => !a.off && then.has(id)).map(([id, a]) => ({ name: a.name, was: then.get(id), password: a.password }));
+  const turnOff = on.filter((a) => a.was.off).map((a) => a.name);
+  const reset = on.filter((a) => !a.was.off && a.was.password !== a.password).map((a) => a.name);
+  const lines = [
+    ...(turnOff.length ? [`! Turned off since that dump, on again now: ${turnOff.join(", ")}. Turn them off again (Settings › Users)`] : []),
+    ...(reset.length ? [`! Their password is the dump's again, not the one set since: ${reset.join(", ")}. Reset it if it was changed because someone knew it (Settings › Users)`] : []),
+  ];
+  return lines.length ? lines.join("\n") : null;
+}
+
 /**
  * A dump restored into the (empty) inkledger database; throws when pg_restore fails. endAccess: the
  * sessions, keys, tokens and links it holds open nothing (any dump but one made a moment ago).

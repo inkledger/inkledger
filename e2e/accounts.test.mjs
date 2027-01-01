@@ -1,7 +1,7 @@
 // Accounts in the browser: a new server's first sign-in, and an invite.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answered, AXE, fakeProcedures, inLook, start, withApp } from "./harness.mjs";
+import { answered, dialogInEveryLook, fakeProcedures, start, withApp } from "./harness.mjs";
 
 test("first start: the admin signs in with the default password, must change it, then invites someone who sets their own", () =>
   withApp({ bare: true }, async ({ page, base, context }) => {
@@ -123,15 +123,7 @@ test("turning an account off says what ends with it, and does nothing until it i
     await choose("Turn off…");
     const dialog = page.getByRole("alertdialog", { name: "Turn off Beatrice Longname-Example?" });
     await dialog.waitFor();
-    for (const colorScheme of ["light", "dark"]) {
-      await inLook(page, colorScheme);
-      const box = await dialog.boundingBox();
-      assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844, JSON.stringify(box));
-      if (process.env.ACCOUNTS_SHOT) await page.screenshot({ path: `${process.env.ACCOUNTS_SHOT}-${colorScheme}.png` });
-      await page.evaluate(AXE);
-      const bad = await page.evaluate(async () => (await axe.run("[role=alertdialog]")).violations.map(v => v.id));
-      assert.deepEqual(bad, [], colorScheme);
-    }
+    await dialogInEveryLook(page, dialog, process.env.ACCOUNTS_SHOT);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(await state(), { off: false, revoked: false }, "asked, not done");

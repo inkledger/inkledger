@@ -18,7 +18,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { canarySwitchNote, colourOf, otherColour, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
-import { dumpTo, liveAccess, newImages as buildImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump as restoreDumpInto, stamp } from "./lib/docker-ops.mjs";
+import { accountsBack, accountsNow, dumpTo, liveAccess, newImages as buildImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump as restoreDumpInto, stamp } from "./lib/docker-ops.mjs";
 import { accessEnded } from "./lib/end-access.mjs";
 
 const WORKER = "inkledger-worker";
@@ -225,16 +225,20 @@ export async function main(cfg) {
     return file;
   }
 
+  /** Who a restore let back in, to say once everything else is said. @type {string | null} */
+  let accounts = null;
   /**
    * The database replaced by a dump. Every app process must be stopped. endAccess: what opened an
    * account in it opens nothing any more (everyone signs in again, makes new keys and tokens).
    */
   function restoreDump(file, { endAccess }) {
     if (endAccess) console.log("  Its sessions, keys, tokens and links end with it: everyone signs in again");
+    const before = dry ? null : accountsNow(dbContainer());
     recreateDatabase(run, psql);
     console.log(`$ docker ${pgRestoreArgs("<db>").join(" ")} < ${file}`);
     if (dry) return;
     restoreDumpInto(file, dbContainer(), { endAccess });
+    accounts = accountsBack(before, accountsNow(dbContainer()));
   }
 
   // ── nginx ────────────────────────────────────────────────────────────────
@@ -396,6 +400,7 @@ export async function main(cfg) {
     restoreDump(file, { endAccess: true });
     if (opts.stayStopped) {
       console.log(`✓ Restored ${file}${safety ? ` (the database before it: ${safety})` : ""}; every app process stays stopped`);
+      if (accounts) console.log(accounts);
       return;
     }
     // Nothing was running (a stack stopped by hand): the worker and the colour nginx names.
@@ -409,6 +414,7 @@ export async function main(cfg) {
     }
     if (!running.length) routeTo(colour);
     console.log(`✓ Restored ${file}${safety ? ` (the database before it: ${safety})` : ""}; started: ${order.join(", ")}`);
+    if (accounts) console.log(accounts);
     return;
   }
 
@@ -566,6 +572,7 @@ export async function main(cfg) {
       up(webService(target));
       if ((await healthy(webService(target))) === null) fail(`✗ ${webService(target)} on the version before is not healthy either, on the restored database: see its logs.`);
       routeTo(target);
+      if (accounts) console.error(accounts);
       fail("✓ Rolled back: the version before, on the database as it was", "rolled-back");
     }
     // The canary's server out of nginx while it is off (else :8443 answers 502).

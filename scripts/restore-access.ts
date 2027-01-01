@@ -50,10 +50,18 @@ const same = (what: string, got: unknown, wanted: unknown) => {
   if (!ok) problems.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(wanted)}`);
 };
 /** The command as an administrator runs it, every app process left stopped (there is none). */
+let said = "";
 function restore(dump: string): number | null {
   const r = spawnSync(process.execPath, ["scripts/docker-update.mjs", "--cluster", "--restore", dump, "--stay-stopped"], { cwd: ROOT, env, encoding: "utf8" });
   if (r.status !== 0) console.log((r.stdout + r.stderr).split("\n").filter(Boolean).slice(-4).map((l) => `  | ${l}`).join("\n"));
+  said = r.stdout;
   return r.status;
+}
+/** A dump loaded by hand, with the two commands docs/it/runbook-restore.md gives ("Without the app"). */
+function byHand(dump: string, container: string): number | null {
+  const bash = (line: string) => spawnSync("bash", ["-c", line, "bash", container, dump], { cwd: ROOT, encoding: "utf8" });
+  const loaded = bash('docker exec -i "$1" pg_restore -U inkledger -d inkledger --no-owner --exit-on-error < "$2"');
+  return loaded.status || bash('set -o pipefail; node scripts/end-access.mjs | docker exec -i "$1" psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger').status;
 }
 
 async function prove(): Promise<void> {
@@ -108,6 +116,8 @@ async function prove(): Promise<void> {
     if (!dumpTo(dump, container)) throw new Error("no dump");
 
     // Shut out since: what the dump still holds open.
+    await q("UPDATE users SET disabled_at = 7 WHERE id = ?", invited.id);
+    await q("UPDATE users SET password_hash = 'y' WHERE id = ?", ann.id);
     const shutOut = (id: number) => getDb().transaction((tx) => endAccessOf(tx, id));
     await shutOut(ann.id);
     await q("UPDATE scim_tokens SET revoked_at = 7");
@@ -123,8 +133,17 @@ async function prove(): Promise<void> {
     };
     same("--cluster --restore ends well", await stopped(() => restore(dump)), 0);
     same("restored: nothing the dump held opens", await opens(), every(false));
+    same("and it names who is on again, and whose password is the old one", said.split("\n").filter((l) => l.startsWith("!")).map((l) => l.split(": ")[1]?.split(".")[0]), ["invited", "ann"]);
     same("restored: the accounts are the dump's", (await q<{ username: string }>("SELECT username FROM users WHERE username IN ('the-owner', 'ann', 'invited') ORDER BY username")).map((u) => u.username), ["ann", "invited", "the-owner"]);
     same("restored: a key revoked before the dump keeps its date, a used invite stays", [await q("SELECT revoked_at FROM agent_keys WHERE key_hash = 'old'"), await q("SELECT id FROM invites")], [[{ revoked_at: 5 }], [{ id: "used" }]]);
+
+    // The same dump by hand, as the runbook says it.
+    const emptied = () =>
+      recreateDatabase((cmd, args) => {
+        if (spawnSync(cmd, args, { stdio: "ignore" }).status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed`);
+      }, (sql) => ["exec", container, "psql", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "postgres", "-c", sql]);
+    same("by hand: both commands end well", await stopped(() => (emptied(), byHand(dump, container))), 0);
+    same("by hand: nothing the dump held opens", await opens(), every(false));
 
     // A dump cut short while a table is being read: nothing of it stays, whatever it had loaded so far.
     const whole = readFileSync(dump);
@@ -143,9 +162,7 @@ async function prove(): Promise<void> {
     // An update's rollback (docker-update.mjs, docker-cluster.mjs) loads the dump it made a moment before:
     // as it was when nobody was shut out meanwhile, ending access when someone was or nobody can say.
     const back = (endAccess: boolean) => {
-      recreateDatabase((cmd, args) => {
-        if (spawnSync(cmd, args, { stdio: "ignore" }).status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed`);
-      }, (sql) => ["exec", container, "psql", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "postgres", "-c", sql]);
+      emptied();
       restoreDump(update, container, { endAccess });
     };
     const fresh = newAgentKey();

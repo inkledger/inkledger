@@ -587,6 +587,30 @@ export async function inLook(page, colorScheme, contrast) {
   await settled(page);
 }
 
+/**
+ * An open dialog in every look a person may have (light and dark, high contrast, both densities, 390 and 320 px
+ * wide): inside the window, its text inside it, nothing axe refuses. `shot`: a file each, for a person to look at.
+ */
+export async function dialogInEveryLook(page, dialog, shot) {
+  await page.evaluate(AXE);
+  for (const width of [390, 320]) {
+    await resized(page, width, 844);
+    for (const density of ["compact", "comfortable"]) {
+      await page.evaluate(d => void (document.documentElement.dataset.density = d), density);
+      for (const [scheme, contrast] of [["light", "no-preference"], ["dark", "no-preference"], ["light", "more"], ["dark", "more"]]) {
+        await inLook(page, scheme, contrast);
+        const look = `${width} ${density} ${scheme} ${contrast}`;
+        const box = await dialog.boundingBox();
+        assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 844, `${look}: ${JSON.stringify(box)}`);
+        assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), `${look}: wider than its dialog`);
+        if (shot) await page.screenshot({ path: `${shot}-${look.replaceAll(" ", "-")}.png` });
+        const bad = await page.evaluate(async () => (await axe.run("[role=alertdialog], [role=dialog]")).violations.map(v => v.id));
+        assert.deepEqual(bad, [], look);
+      }
+    }
+  }
+}
+
 /** The window at `width`×`height`: the page has seen the new size (innerWidth), laid out, drawn and settled for it. */
 export async function resized(page, width, height) {
   await page.setViewportSize({ width, height });

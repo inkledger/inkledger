@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { tsImport } from "tsx/esm/api";
-import { answered, AXE, inLook, withApp } from "./harness.mjs";
+import { answered, dialogInEveryLook, withApp } from "./harness.mjs";
 
 /** The simulated provider on a port of its own: its fetch handler answers real HTTP requests. */
 async function serveIdp() {
@@ -112,15 +112,7 @@ test("single sign-on: enforcing it says first whose coding agents and Outlook ad
     await dialog.getByText("The coding agent of Beatrice Longname-Example, who has a password account").waitFor();
     await dialog.getByText("The Outlook add-ins of 2 people").waitFor();
     await dialog.getByText("They are Beatrice Longname-Example and Cleo Example.").waitFor();
-    for (const colorScheme of ["light", "dark"]) {
-      await inLook(page, colorScheme);
-      const box = await dialog.boundingBox();
-      assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844, JSON.stringify(box));
-      if (process.env.SSO_SHOT) await page.screenshot({ path: `${process.env.SSO_SHOT}-${colorScheme}.png` });
-      await page.evaluate(AXE);
-      const bad = await page.evaluate(async () => (await axe.run("[role=alertdialog]")).violations.map(v => v.id));
-      assert.deepEqual(bad, [], colorScheme);
-    }
+    await dialogInEveryLook(page, dialog, process.env.SSO_SHOT);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await dialog.waitFor({ state: "detached" });
     assert.equal(await enforced(), 0, "asked, not done");
