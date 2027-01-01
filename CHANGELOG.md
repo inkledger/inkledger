@@ -4,6 +4,23 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 
 ## Unreleased
 
+## 0.3.8 — 2027-01-01
+
+Fixes to how the server's repositories are copied and read. Worth installing wherever people read code.
+
+### Before you update
+- Take the app and the runner together, as always. Nothing to set, and no migration.
+- A git host reached over HTTPS can always write what it is sent in the files it serves. Give it a token that only
+  reads, and only for that host.
+
+### Fixed
+- Repositories: when making a new copy stops half way, people go on reading exactly the last finished version, with
+  its own exclusions, while the git host is down too.
+- Repositories: what a git host answers over HTTPS is no longer written in the runner's log, doesn't choose the cause an
+  administrator is shown, and a branch named as the token it was sent is refused.
+- Repositories: who may read is checked as it all was at one moment, so two changes made at the same time never add up
+  to a reading nobody gave.
+
 ## 0.3.7 — 2026-12-31
 
 Your own coding agent reads the server's repositories, plans are kept per author, and inkledger no longer runs

@@ -670,7 +670,7 @@ export const aiRouter = createRouter({
       }),
   }),
 
-  /** The databases issue planning read before 0.3.7: what is left to delete (their stored passwords). Gone in 0.3.8. */
+  /** The databases issue planning read before 0.3.7: what is left to delete (their stored passwords). Gone in 0.3.9. */
   dataSources: createRouter({
     list: permProcedure("manageServer").query(() => storedDataSources()),
 
@@ -684,7 +684,7 @@ export const aiRouter = createRouter({
       }),
   }),
 
-  /** The organisation's Claude keys of before 0.3.7: what is left to delete. Gone in 0.3.8. */
+  /** The organisation's Claude keys of before 0.3.7: what is left to delete. Gone in 0.3.9. */
   orgKeys: createRouter({
     list: permProcedure("manageServer").query(() => storedOrgKeys()),
 
