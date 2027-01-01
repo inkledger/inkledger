@@ -2,6 +2,7 @@
 // the colours and nginx's upstream, which migrations are pending and whether the running version
 // can live with them; and the single stack's step order. No Docker here: api/dockerUpdate.test.ts
 // checks them.
+import { namesGiven } from "./lib/restore-accounts.mjs";
 
 export const COLOURS = /** @type {const} */ (["blue", "green"]);
 
@@ -96,12 +97,13 @@ const SHA = /^[0-9a-f]{7,40}$/i;
 
 /**
  * The script's arguments. Flags as before (--dry-run, --no-backup, --rehearse-rollback), plus
- * --cluster, --canary <sha | off>, --restore <dump>, --yes (a restore on the default project) and --stay-stopped (nothing started after it);
+ * --cluster, --canary <sha | off>, --restore <dump>, --yes (a restore on the default project),
+ * --keep-off <usernames | none> (who a restore leaves turned off) and --stay-stopped (nothing started after it);
  * one mode at a time.
  * @param {string[]} argv
  */
 export function parseArgs(argv) {
-  const o = { dry: false, noBackup: false, rehearse: false, cluster: false, yes: false, stayStopped: false, canary: /** @type {string | null} */ (null), restore: /** @type {string | null} */ (null) };
+  const o = { dry: false, noBackup: false, rehearse: false, cluster: false, yes: false, stayStopped: false, canary: /** @type {string | null} */ (null), restore: /** @type {string | null} */ (null), keepOff: /** @type {string[] | null} */ (null) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run") o.dry = true;
@@ -110,7 +112,11 @@ export function parseArgs(argv) {
     else if (a === "--cluster") o.cluster = true;
     else if (a === "--yes") o.yes = true;
     else if (a === "--stay-stopped") o.stayStopped = true;
-    else if (a === "--canary" || a === "--restore") {
+    else if (a === "--keep-off") {
+      const v = argv[++i];
+      if (!v || v.startsWith("--")) throw new Error(`docker-update: ${a} needs a value`);
+      o.keepOff = namesGiven(v);
+    } else if (a === "--canary" || a === "--restore") {
       const v = argv[++i];
       if (!v || v.startsWith("--")) throw new Error(`docker-update: ${a} needs a value`);
       if (a === "--canary") {
@@ -121,6 +127,7 @@ export function parseArgs(argv) {
   }
   if ([o.canary !== null, o.restore !== null].filter(Boolean).length > 1) throw new Error("docker-update: --canary and --restore go one at a time");
   if (o.stayStopped && o.restore === null) throw new Error("docker-update: --stay-stopped goes with --restore only");
+  if (o.keepOff && o.restore === null) throw new Error("docker-update: --keep-off goes with --restore only");
   if (o.rehearse && (o.canary !== null || o.restore !== null)) throw new Error("docker-update: --rehearse-rollback goes with an update only");
   return o;
 }

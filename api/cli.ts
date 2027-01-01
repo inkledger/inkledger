@@ -40,7 +40,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "@db/schema";
 import * as relations from "@db/relations";
 import { env } from "./lib/env";
-import { endAccessOf, userByUsername } from "./queries/accounts";
+import { endAccessOf, endAccountOf, userByUsername } from "./queries/accounts";
 import { releaseClosuresFrom } from "./modules/closures";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { hashPassword, temporaryPassword } from "./lib/password";
@@ -110,7 +110,7 @@ async function resetPassword(username: string | undefined) {
       .update(users)
       .set({ passwordHash, mustChangePassword: 1, disabledAt: null, ...(sso ? { authSource: "local", breakGlass: 1 } : {}) })
       .where(eq(users.id, user.id));
-    await endAccessOf(tx, user.id);
+    await (user.disabledAt ? endAccountOf : endAccessOf)(tx, user.id);
   });
   await recordCli("users.resetPassword", { username: user.username }, user.id);
   if (sso) await recordCli("users.setBreakGlass", { username: user.username, breakGlass: true }, user.id);

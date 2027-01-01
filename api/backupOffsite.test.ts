@@ -19,7 +19,7 @@ process.env.AUDIT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "ikl-offsite-audit
 // Fake pg_dump / pg_restore / psql (the real ones run in the container): a dump is a line, a restore reads it.
 for (const [bin, body] of [
   ["pg_dump", `#!/bin/sh\nfor a in "$@"; do case "$a" in --file=*) echo dump > "\${a#--file=}";; esac; done\n`],
-  ["pg_restore", `#!/bin/sh\necho "-- the dump's SQL"\n`],
+  ["pg_restore", `#!/bin/sh\necho "COPY public.users (id) FROM stdin;"\necho '\\.'\necho "-- the dump's SQL"\n`],
   ["psql", `#!/bin/sh\ncat > /dev/null\n`],
 ]) fs.writeFileSync(path.join(BIN, bin), body, { mode: 0o755 });
 process.env.PG_DUMP_BIN = path.join(BIN, "pg_dump");

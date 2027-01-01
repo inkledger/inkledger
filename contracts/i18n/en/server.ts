@@ -317,6 +317,8 @@ export const server = {
     invalid: "Invalid backup",
     notFound: "Backup not found",
     busy: "A restore is already under way: wait for it to finish.",
+    sayWhoStaysOff: "This server can't say who was turned off since this backup: it isn't the one the backup was made on. Restore {name} from the list of saved backups, where you choose who gets back in. Nothing changed.",
+    noOwnerOn: "No owner would be on after this restore: the backup's owners ({names}) are off here, gone, or not chosen. Turn one on first. Nothing changed.",
     offsitePrivate: "{host} is on a private network: list it in REMOTE_ALLOWED_HOSTS to send the copies there.",
     offsiteIncomplete: "An S3 copy needs the endpoint, the bucket, the access key id and its secret.",
     offsiteSecretUnreadable: "The saved S3 secret doesn't open with the server's keys: enter it again in Settings → Backup.",

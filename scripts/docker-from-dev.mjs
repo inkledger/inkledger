@@ -12,7 +12,8 @@ import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
+import { accountsInDump, accountsNow, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
+import { accountsAfter, accountsSaid } from "./lib/restore-accounts.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const COMPOSE = ["compose", "-p", "inkledger", "-f", join(ROOT, "deploy/staging.yml")];
@@ -55,10 +56,16 @@ const before = join(BACKUPS, `inkledger-${t}.dump`);
 const fromDev = join(BACKUPS, `dev-${devDb}-${t}.dump`);
 
 function replaceDatabase(dump) {
+  // Whoever is off on the database replaced stays off, when it is the same people's (a dev database copied from it).
+  const after = dry ? null : accountsAfter(accountsInDump(dump, DB, { tag: "docker-from-dev" }), accountsNow(DB));
+  if (after?.refused === "owner") throw new Error("no owner of that database is on here: turn one on first");
   recreateDatabase(run, psql);
   // Another database takes this one's place: what opened an account on either opens nothing (end-access.mjs).
   console.log(`$ docker exec -i ${DB} pg_restore | psql (one transaction, ending the access it holds) < ${dump}`);
-  if (!dry) restoreDump(dump, DB, { noAcl: true, endAccess: true, tag: "docker-from-dev" });
+  if (!after) return;
+  restoreDump(dump, DB, { noAcl: true, endAccess: true, off: after.off, tag: "docker-from-dev" });
+  const said = accountsSaid(after);
+  if (said) console.log(said);
 }
 
 const waitHealthy = async () => (await waitHttpHealthy(HEALTH, 120_000)) !== null;

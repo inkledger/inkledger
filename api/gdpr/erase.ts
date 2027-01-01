@@ -7,6 +7,7 @@ import { and, count, eq, getTableName, inArray, isNull, ne, or, sql } from "driz
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 import { aiAnalyses, connections, issueWork, users } from "@db/schema";
 import type { Tx } from "../queries/connection";
+import { endScimTokensOf } from "../queries/accounts";
 import { formerNamesOf, pseudonymiseAudit } from "../lib/audit";
 import { USER_DATA, columnOf, tableOf } from "./policy";
 import { forgetPerson, parseQuestions } from "../work/questions";
@@ -95,6 +96,8 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
   const heldNow = new Set(holders.flatMap((r) => [r.u, r.s]).flatMap((h) => (h ? [h.toLowerCase()] : [])));
   const former = { handles: found.handles.filter((h) => !heldNow.has(h.toLowerCase())), names: found.names };
   const auditPseudonymised = await pseudonymiseAudit(tx, userId, { handles: [user.username ?? "", user.scimUserName ?? "", ...former.handles], names: [user.displayName, user.email, ...former.names] }, now.getTime());
+  // The tokens they made stop with them: the account gone, nobody answers for what those give.
+  await endScimTokensOf(tx, userId);
   await tx.delete(users).where(eq(users.id, userId));
   return { rows, connections: gone, auditPseudonymised };
 }

@@ -319,7 +319,13 @@ export const ssoRouter = createRouter({
     const defaults = openersIn({ groupMap: [], defaultAccess: defaultAccessOf(p) });
     await assertMayGiveCode(me, { roleIds: defaults.roleIds, teamIds: [...defaults.teamIds, ...synced.map((s) => s.id)] });
     const token = `${SCIM_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
-    const [row] = await getDb().insert(scimTokens).values({ providerId: p.id, tokenHash: sha256Hex(token), label: input.label, createdBy: ctx.user.id }).returning();
+    const row = await getDb().transaction(async (tx) => {
+      // Their account held on: turning it off ends the tokens it made, this one too, or comes first and it isn't made.
+      const [on] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, ctx.user.id), isNull(users.disabledAt))).for("update");
+      if (!on) throw notAllowed();
+      const [made] = await tx.insert(scimTokens).values({ providerId: p.id, tokenHash: sha256Hex(token), label: input.label, createdBy: on.id }).returning();
+      return made;
+    });
     ctx.audit.set({ target: { type: "scimToken", id: row.id }, after: { provider: p.name, label: row.label } });
     return { id: row.id, token };
   }),

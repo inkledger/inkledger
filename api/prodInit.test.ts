@@ -167,7 +167,7 @@ describe("prod-init on a host", () => {
     mkdirSync(path.join(root, "backups"));
     // Whoever runs the tests, the containers' user (uid 1000) may write here.
     chmodSync(path.join(root, "backups"), 0o777);
-    for (const f of ["scripts/prod-init.mjs", "scripts/lib/prod-env.mjs", "scripts/docker-cluster-plan.mjs", "package.json"]) cpSync(path.join(repo, f), path.join(root, f));
+    for (const f of ["scripts/prod-init.mjs", "scripts/lib/prod-env.mjs", "scripts/docker-cluster-plan.mjs", "scripts/lib/restore-accounts.mjs", "package.json"]) cpSync(path.join(repo, f), path.join(root, f));
     docker();
     tool("git", "exit 0");
     const held = await Promise.all([listening(), listening(), listening(), listening()]);

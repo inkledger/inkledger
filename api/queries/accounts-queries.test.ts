@@ -1,7 +1,7 @@
 // Queries to sign a user out everywhere, by how many sessions it has (docs/dev/measuring.md).
 // Counted from the call to its return; the result is checked too: every session and
 // remembered device of the user ends, the kept one stays, nobody else's goes.
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 process.env.DATABASE_URL = ":memory:";
 
@@ -66,9 +66,21 @@ describe("purgeExpiredAccess", () => {
     await q("INSERT INTO remembered_devices (id, user_id, expires_at, last_used_at, created_at) VALUES ('d-old', ?, ?, 1, 1), ('d-live', ?, ?, 1, 1)", id, now - 1, id, now + 86_400_000);
     await q("INSERT INTO invites (id, user_id, expires_at, created_at) VALUES ('i-old', ?, ?, 1), ('i-live', ?, ?, 1)", id, now - 1, id, now + 86_400_000);
     const { purgeExpiredAccess } = await import("./accounts");
-    expect(await purgeExpiredAccess(now)).toEqual({ devices: 1, invites: 1 });
+    expect(await purgeExpiredAccess(now)).toEqual({ devices: 1, invites: 1, scimTokens: 0 });
     expect(await q("SELECT id FROM remembered_devices")).toEqual([{ id: "d-live" }]);
     expect(await q("SELECT id FROM invites")).toEqual([{ id: "i-live" }]);
+  });
+
+  it("ends the SCIM tokens of whoever was turned off or erased before that ended them, nobody else's", async () => {
+    const [on, off] = await q<{ id: number }>("INSERT INTO users (username, display_name, disabled_at, created_at) VALUES ('tk-on', 'On', NULL, 1), ('tk-off', 'Off', 5, 1) RETURNING id");
+    const [{ id: idp }] = await q<{ id: number }>("INSERT INTO identity_providers (kind, name, created_at) VALUES ('oidc', 'Corp', 1) RETURNING id");
+    await q("INSERT INTO scim_tokens (provider_id, token_hash, created_by, created_at, revoked_at) VALUES (?, 'tk-on', ?, 1, NULL), (?, 'tk-off', ?, 1, NULL), (?, 'tk-gone', NULL, 1, NULL), (?, 'tk-old', ?, 1, 7)", idp, on.id, idp, off.id, idp, idp, off.id);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { purgeExpiredAccess } = await import("./accounts");
+    expect((await purgeExpiredAccess()).scimTokens).toBe(2);
+    warn.mockRestore();
+    expect(await q("SELECT token_hash FROM scim_tokens WHERE revoked_at IS NULL")).toEqual([{ token_hash: "tk-on" }]);
+    expect(await q("SELECT revoked_at FROM scim_tokens WHERE token_hash = 'tk-old'")).toEqual([{ revoked_at: 7 }]);
   });
 });
 

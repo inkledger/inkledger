@@ -17,6 +17,7 @@
 //   --cluster                           blue/green update, or a full stop for breaking migrations
 //   --cluster --canary <sha | off>      that commit as the canary, or the canary off
 //   --cluster --restore <dump> [--yes]  every app process stopped, the dump restored, started again
+//     [--keep-off <usernames | none>]   who stays turned off, when the database replaced can't say it
 // Another stack (a test copy): INKLEDGER_PROJECT, INKLEDGER_COMPOSE_FILE, INKLEDGER_HEALTH_URL,
 // INKLEDGER_APP_SERVICE, INKLEDGER_APP_CONTAINER, INKLEDGER_DB_CONTAINER, INKLEDGER_RUNNER_CONTAINER.
 //
@@ -28,8 +29,9 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { clusterFlag, parseArgs, singleUpdateSteps } from "./docker-cluster-plan.mjs";
-import { accountsBack, accountsNow, dumpTo, liveAccess, newImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
+import { accountsAfterRollback, dumpTo, liveAccess, newImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
 import { accessEnded } from "./lib/end-access.mjs";
+import { accountsSaid } from "./lib/restore-accounts.mjs";
 import { readApplied, rollbackNeedsRestore } from "./lib/migration-compat.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -233,7 +235,7 @@ if (healthyMs === null || rehearse) {
           "  The app is stopped. To recover: restore a dump made before the update, then start the previous image:",
           `    docker exec ${DB} psql -U inkledger -d postgres -c "DROP DATABASE inkledger WITH (FORCE)" -c "CREATE DATABASE inkledger OWNER inkledger"`,
           `    docker exec -i ${DB} pg_restore -U inkledger -d inkledger --no-owner < <dump>`,
-          `    node scripts/end-access.mjs | docker exec -i ${DB} psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger`,
+          `    node scripts/end-access.mjs --keep-off <who was turned off since, or none> | docker exec -i ${DB} psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger`,
           `    docker tag ${IMAGE}:prev ${IMAGE}:latest && docker compose -p ${PROJECT} -f ${COMPOSE} up -d --no-deps ${APP_SERVICE}`,
         ].join("\n"),
       );
@@ -243,14 +245,14 @@ if (healthyMs === null || rehearse) {
     // the previous one was stopped before the dump, so nothing it wrote is lost.
     console.error(`↩ The new image migrated the database: back to ${dump}`);
     // Access taken away since the dump (or a database that can't say) stays away: everyone signs in again.
-    const endAccess = accessEnded(accessThen, liveAccess(DB));
+    const after = accountsAfterRollback(dump, DB);
+    const endAccess = accessEnded(accessThen, liveAccess(DB)) || after.off.length > 0;
     if (endAccess) console.error("  Access changed since that dump: its sessions, keys, tokens and links end with it, everyone signs in again");
-    const accounts = accountsNow(DB);
     recreateDatabase(run, psql);
     console.log(`$ docker ${pgRestoreArgs(DB).join(" ")}`);
-    restoreDump(dump, DB, { endAccess });
-    const back = accountsBack(accounts, accountsNow(DB));
-    if (back) console.error(back);
+    restoreDump(dump, DB, { endAccess, off: after.off });
+    const said = accountsSaid(after);
+    if (said) console.error(said);
   }
   console.error(`↩ Back to ${IMAGE}:prev`);
   run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);

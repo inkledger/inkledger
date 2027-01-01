@@ -345,6 +345,23 @@ describe("what a token may give is what its maker may", () => {
     expect(await off(id)).toBe(true);
   });
 
+  it("turning off the account that made the token answers, then the token opens nothing, whoever turns it on again", async () => {
+    const id = await made("gone@example.com", "ext-gone");
+    await madeBy(id);
+    expect((await idp.entra.setActive(String(id), false)).body?.active).toBe(false);
+    expect(await off(id)).toBe(true);
+    expect((await idp.send("GET", "/Users")).status).toBe(401);
+    // Said where whoever runs the server looks: the directory has stopped.
+    await (await import("../lib/audit")).flushAudit();
+    const [said] = await q<{ after: string }>("SELECT after FROM audit_events WHERE action = 'scim.deactivateUser' AND target_id = ?", String(id));
+    expect(JSON.parse(said.after)).toMatchObject({ active: false, provisioningEnded: 1 });
+    await (await import("../queries/connection")).getDb().transaction(async (tx) => (await import("../queries/accounts")).endAccountOf(tx, id));
+    await q("UPDATE users SET disabled_at = NULL WHERE id = ?", id);
+    expect((await idp.send("GET", "/Users")).status).toBe(401);
+    // A token is never turned on again by the product: only this file's next tests need it.
+    await q("UPDATE scim_tokens SET revoked_at = NULL WHERE provider_id = ?", provider);
+  });
+
   it("an account without powers is relinked, turned off and back on with an IT admin's token", async () => {
     await madeBy(itAdmin);
     const id = await made("plain@example.com", "ext-plain");

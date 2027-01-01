@@ -37,7 +37,7 @@ export const AUDIT_ACTIONS = {
   "users.setAccess": ["username", ...ACCESS],
   "users.rename": ["username", "displayName"],
   "users.resetPassword": ["username"],
-  "users.setDisabled": ["username", "disabled"],
+  "users.setDisabled": ["username", "disabled", "provisioningEnded"],
   "users.setBreakGlass": ["username", "breakGlass"],
   // A person's data on request (api/gdpr): never their name, only their id as the target
   "users.exportData": ["self"],
@@ -97,10 +97,10 @@ export const AUDIT_ACTIONS = {
   "sso.accessSynced": ["username", "provider", "role", "permissions", "teams"],
   // SCIM writes; a refused one (outcome "denied") keeps the status and scimType it was answered with
   "scim.createUser": ["username", "userName", "active", "status", "scimType"],
-  "scim.replaceUser": ["username", "userName", "active", "status", "scimType"],
-  "scim.patchUser": ["username", "userName", "active", "status", "scimType"],
-  "scim.deactivateUser": ["username", "userName", "active", "status", "scimType"],
-  "scim.reactivateUser": ["username", "userName", "active"],
+  "scim.replaceUser": ["username", "userName", "active", "provisioningEnded", "status", "scimType"],
+  "scim.patchUser": ["username", "userName", "active", "provisioningEnded", "status", "scimType"],
+  "scim.deactivateUser": ["username", "userName", "active", "provisioningEnded", "status", "scimType"],
+  "scim.reactivateUser": ["username", "userName", "active", "provisioningEnded"],
   "scim.createGroup": ["name", "status", "scimType"],
   "scim.updateGroup": ["name", "status", "scimType"],
   "scim.deleteGroup": ["name", "status", "scimType"],
@@ -195,7 +195,7 @@ export const AUDIT_ACTIONS = {
   "backup.offsiteRestore": ["name", "data", "safety"],
   "backup.drill": ["dump", "ok", "users", "worklogs", "connections", "migrationHead", "sealedUnreadable", "error", "scheduled"],
   "backup.drillUpdate": ["weekly"],
-  "restore.completed": ["name", "safety", "preRestoreLastHash"],
+  "restore.completed": ["name", "safety", "preRestoreLastHash", "keptOff", "ownerAgain"],
   // Reading other people's time
   "team.overview": ["from", "to"],
   "team.person": ["userId", "from", "to"],

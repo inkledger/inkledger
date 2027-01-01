@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, not, or, sql, type SQL } from "drizzle-orm";
 import { scimTokens, teamMembers, teams, userIdentities, users, type IdentityProvider, type Team, type User } from "@db/schema";
 import { getDb, uniqueViolation, type Tx } from "../queries/connection";
-import { assertOwnerStays, can, codeOpenersOf, endAccessOf, grantedOf, lockOwners, mayGiveCode, mayHandOut, mayJoin, OwnerLockError, reposOpenedBy, withAccess, type CodeOpeners, type Granted } from "../queries/accounts";
+import { assertOwnerStays, can, codeOpenersOf, endAccountOf, grantedOf, lockOwners, mayGiveCode, mayHandOut, mayJoin, OwnerLockError, reposOpenedBy, withAccess, type CodeOpeners, type Granted } from "../queries/accounts";
 import { accessFor, grantedBy, heldProvider, managedTeams, pendingSubject, ProviderOff, usernameFrom, writeAccess } from "../sso/accounts";
 import { defaultAccessOf, groupMapOf, ssoEnforced } from "../sso/store";
 import { SCIM_BASE } from "@contracts/sso";
@@ -270,17 +270,16 @@ const ownerRefusal = (e: unknown): unknown =>
   e instanceof OwnerLockError ? new ScimError(400, e.kind === "lastOwner" ? "The last owner can't be deactivated" : "The last break-glass owner can't be deactivated while single sign-on is enforced", "mutability") : e;
 
 /** Inside a transaction: the account turned off through the owner lock (never the last owner), and all that opened it ended. */
-async function turnOff(tx: Tx, id: number): Promise<User> {
+async function turnOff(tx: Tx, id: number): Promise<{ user: User; tokens: number }> {
   const owners = await lockOwners(tx);
   // Read under the owners' lock, which enforcing takes too: one waits for the other.
   await assertOwnerStays(tx, owners, id, true, await ssoEnforced(tx));
   const [now] = await tx.update(users).set({ disabledAt: new Date() }).where(eq(users.id, id)).returning();
-  await endAccessOf(tx, id);
-  return now;
+  return { user: now, tokens: await endAccountOf(tx, id) };
 }
 
-/** Turns the account off (turnOff). */
-export async function deactivate(u: User): Promise<User> {
+/** Turns the account off (turnOff), and how many SCIM tokens it had made stop with it. */
+export async function deactivate(u: User): Promise<{ user: User; tokens: number }> {
   try {
     return await getDb().transaction((tx) => turnOff(tx, u.id));
   } catch (e) {
@@ -293,7 +292,7 @@ export async function deactivate(u: User): Promise<User> {
  * (it follows a new externalId, and a pending one a new userName), and active (turning off goes
  * through the owner lock). Whoever its link leads to, or gets it back on, holds and reads what the account does.
  */
-export async function updateUser(actor: ScimActor, u: User, f: UserFields): Promise<{ user: User; deactivated: boolean; reactivated: boolean }> {
+export async function updateUser(actor: ScimActor, u: User, f: UserFields): Promise<{ user: User; deactivated: boolean; reactivated: boolean; tokens: number }> {
   if (f.userName && f.userName.toLowerCase() !== (u.scimUserName ?? "").toLowerCase()) await assertFreeUserName(f.userName, u.id);
   const relink = f.externalId && f.externalId !== u.externalId ? f.externalId : null;
   if (relink) await assertFreeExternalId(actor.provider.id, relink, u.id);
@@ -303,7 +302,7 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
   if (f.email !== undefined) values.email = f.email;
   if (f.externalId !== undefined) values.externalId = f.externalId;
   const turnsOff = f.active === false && !u.disabledAt;
-  let out: { user: User; deactivated: boolean; reactivated: boolean };
+  let out: { user: User; deactivated: boolean; reactivated: boolean; tokens: number };
   try {
     out = await getDb().transaction(async (tx) => {
       // The owners before the account's own row, the order every other change takes them in.
@@ -325,13 +324,12 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
         opened ||= moved.length > 0;
       }
       if (opened || (f.active === true && user.disabledAt)) await assertMakerMayGive(tx, actor, { code: await codeOpenersOf(user, tx), powers: grantedOf(await withAccess(user, tx)) }, "This account");
-      if (turnsOff) return { user: await turnOff(tx, u.id), deactivated: true, reactivated: false };
+      if (turnsOff) return { ...(await turnOff(tx, u.id)), deactivated: true, reactivated: false };
       if (f.active === true && user.disabledAt) {
         [user] = await tx.update(users).set({ disabledAt: null }).where(eq(users.id, u.id)).returning();
-        await endAccessOf(tx, u.id);
-        return { user, deactivated: false, reactivated: true };
+        return { user, deactivated: false, reactivated: true, tokens: await endAccountOf(tx, u.id) };
       }
-      return { user, deactivated: false, reactivated: false };
+      return { user, deactivated: false, reactivated: false, tokens: 0 };
     });
   } catch (e) {
     if (uniqueViolation(e)) throw relink ? new ScimError(409, "externalId already linked", "uniqueness") : takenName();

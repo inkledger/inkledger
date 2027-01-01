@@ -316,6 +316,8 @@ export const server: Shape<typeof en> = {
     exitedWith: "{bin} uscito con {code}",
     invalid: "Backup non valido",
     notFound: "Backup non trovato",
+    sayWhoStaysOff: "Questo server non può sapere chi è stato disattivato dopo questo backup: non è quello su cui è stato fatto. Ripristina {name} dall'elenco dei backup salvati, dove scegli chi può rientrare. Non è cambiato niente.",
+    noOwnerOn: "Dopo questo ripristino nessun proprietario sarebbe attivo: quelli del backup ({names}) qui sono disattivati, cancellati o non scelti. Prima attivane uno. Non è cambiato niente.",
     busy: "Un ripristino è già in corso: aspetta che finisca.",
     offsitePrivate: "{host} è su una rete privata: elencalo in REMOTE_ALLOWED_HOSTS per mandarvi le copie.",
     offsiteIncomplete: "Una copia S3 richiede endpoint, bucket, access key id e la sua chiave segreta.",

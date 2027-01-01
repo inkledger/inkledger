@@ -13,12 +13,13 @@ fs.writeFileSync(
   `#!/bin/sh\necho call >> "${DIR}/dumps.log"\nif [ -n "$FAKE_DUMP_GATE" ]; then while [ ! -f "$FAKE_DUMP_GATE" ]; do sleep 0.02; done; fi\nfor a in "$@"; do case "$a" in --file=*) echo dump > "\${a#--file=}";; esac; done\n`,
   { mode: 0o755 },
 );
+// Asked for the accounts (--table=users) it gives those in users.copy, none without it (dumpHolds).
 // Like the real one: a missing file fails. Also records the password env, and
 // writes the dump as SQL on stdout (FAKE_RESTORE_FAIL: dies halfway through, once
 // psql is up, so the test sees psql stopped rather than never started).
 fs.writeFileSync(
   path.join(BIN, "pg_restore"),
-  `#!/bin/sh\nfor a in "$@"; do f="$a"; done\n[ -f "$f" ] || { echo "no file $f" >&2; exit 1; }\necho "$@ pw=$PGPASSWORD" > "${DIR}/restored.txt"\necho "-- the dump's SQL"\n[ -n "$FAKE_RESTORE_SLOW" ] && sleep 0.6\n[ -n "$FAKE_RESTORE_FAIL" ] && { i=0; while [ ! -s "${DIR}/psql.pid" ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done; echo "broken archive" >&2; exit 1; }\necho "-- end of dump"\n`,
+  `#!/bin/sh\nfor a in "$@"; do f="$a"; done\ncase "$*" in *--table=users*) echo "COPY public.users (id, username, role, password_hash, disabled_at, created_at) FROM stdin;"; cat "${DIR}/users.copy" 2>/dev/null; echo '\\.'; exit 0;; esac\n[ -f "$f" ] || { echo "no file $f" >&2; exit 1; }\necho "$@ pw=$PGPASSWORD" > "${DIR}/restored.txt"\necho "-- the dump's SQL"\n[ -n "$FAKE_RESTORE_SLOW" ] && sleep 0.6\n[ -n "$FAKE_RESTORE_FAIL" ] && { i=0; while [ ! -s "${DIR}/psql.pid" ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done; echo "broken archive" >&2; exit 1; }\necho "-- end of dump"\n`,
   { mode: 0o755 },
 );
 // psql: records its pid, its arguments and what it was fed; "committed" only once its input ended.
@@ -56,6 +57,9 @@ vi.mock("./queries/connection", async (importOriginal) => {
     },
   };
 });
+
+/** The accounts the next dumps hold: [id, username, role, password hash, off at, made at], as COPY writes them. */
+const dumpHolds = (...rows: [number, string, "admin" | "member", string | null, number | null, number][]) => fs.writeFileSync(path.join(DIR, "users.copy"), rows.map((r) => r.map((c) => c ?? "\\N").join("\t") + "\n").join(""));
 
 /** How many times a restore finished waiting for the syncs under way (it takes its safety backup next). */
 const syncs = vi.hoisted(() => ({ settled: 0 }));
@@ -170,7 +174,8 @@ describe("backups on disk", () => {
     // In the database: one restore.completed event, pointing at the log as it was.
     const [done] = await q<{ action: string; after: string }>("SELECT action, after FROM audit_events WHERE action LIKE '%restore%' ORDER BY id DESC LIMIT 1");
     expect(done.action).toBe("restore.completed");
-    expect(JSON.parse(done.after)).toMatchObject({ name: "inkledger-20200102-000000.dump", preRestoreLastHash: last!.hash });
+    expect(JSON.parse(done.after)).toMatchObject({ name: "inkledger-20200102-000000.dump", preRestoreLastHash: last!.hash, keptOff: { count: expect.any(Number) as unknown } });
+    expect(done.after).not.toContain("[redacted]");
   }, 60_000);
 
   it("restoring makes a safety backup first, and refuses unknown files", async () => {
@@ -359,6 +364,84 @@ describe("backups on disk", () => {
     expect(s.g).toBeGreaterThan(3);
     const [l] = await q<{ g: number }>("SELECT share_link_generation AS g FROM settings WHERE user_id = ?", later.id);
     expect(l?.g).toBeGreaterThan(2);
+  });
+
+  describe("who is on after a restore", () => {
+    const NAME = "inkledger-20200102-000000.dump";
+    const fed = () => fs.readFileSync(path.join(DIR, "psql-input.sql"), "utf8");
+    const turnedOff = () => /UPDATE public\.users SET disabled_at = [^;]* AND id IN \(([^)]*)\);/.exec(fed())?.[1] ?? null;
+    let boss: number;
+    let ids: Record<string, number>;
+    beforeAll(async () => {
+      const { q } = await import("./queries/connection");
+      fs.writeFileSync(path.join(DIR, NAME), "x");
+      const rows = await q<{ id: number; username: string }>(
+        "INSERT INTO users (username, display_name, role, password_hash, disabled_at, created_at) VALUES ('ac-boss', 'B', 'admin', 'x', NULL, 11), ('ac-off', 'O', 'member', 'x', 5, 12), ('ac-renamed', 'R', 'member', 'x', 5, 13), ('ac-reset', 'P', 'member', 'new', NULL, 14), ('ac-demoted', 'D', 'member', 'x', NULL, 15), ('ac-same', 'S', 'member', 'x', NULL, 16) RETURNING id, username",
+      );
+      ids = Object.fromEntries(rows.map((r) => [r.username, r.id]));
+      boss = ids["ac-boss"];
+    });
+    afterAll(() => fs.rmSync(path.join(DIR, "users.copy"), { force: true }));
+
+    it("turned off, renamed or erased since stays off, in the restore's own transaction; the rest is said", async () => {
+      const b = await import("./backup");
+      dumpHolds([boss, "ac-boss", "admin", "x", null, 11], [ids["ac-off"], "ac-off", "member", "x", null, 12], [ids["ac-renamed"], "ac-old-name", "member", "x", null, 13], [ids["ac-reset"], "ac-reset", "member", "old", null, 14], [ids["ac-demoted"], "ac-demoted", "admin", "x", null, 15], [ids["ac-same"], "ac-same", "member", "x", null, 16], [99_999, "ac-erased", "member", "x", null, 17], [99_998, "ac-was-off", "member", "x", 3, 18]);
+      const said = { keptOff: ["ac-off", "ac-old-name", "ac-erased"], oldPassword: ["ac-reset"], ownerAgain: ["ac-demoted"] };
+      expect(await b.restorePreview(NAME)).toEqual({ ...said, ask: null });
+      nextSecond();
+      const out = await b.restoreBackup(NAME);
+      expect(out.accounts).toEqual(said);
+      // The audit keeps ids: a name there would outlive its account's erasure.
+      expect(out.audited).toEqual({ keptOff: { count: 3, ids: [ids["ac-off"], ids["ac-renamed"], 99_999] }, ownerAgain: { count: 1, ids: [ids["ac-demoted"]] } });
+      expect(turnedOff()).toBe([ids["ac-off"], ids["ac-renamed"], 99_999].join(", "));
+      // Before the commit, after the dump's own rows.
+      expect(fed().indexOf("UPDATE public.users SET disabled_at")).toBeGreaterThan(fed().indexOf("-- end of dump"));
+      expect(fed().indexOf("UPDATE public.users SET disabled_at")).toBeLessThan(fed().indexOf("committed"));
+    });
+
+    it("a server the backup wasn't made on can't say: refused with nothing changed, until someone says who stays off", async () => {
+      const b = await import("./backup");
+      // The same ids, other people: made at another time.
+      dumpHolds([boss, "their-boss", "admin", "x", null, 21], [ids["ac-same"], "their-ann", "member", "x", null, 22], [ids["ac-off"], "their-off", "member", "x", 3, 23]);
+      expect((await b.restorePreview(NAME)).ask).toEqual([{ id: boss, name: "their-boss", owner: true }, { id: ids["ac-same"], name: "their-ann", owner: false }]);
+      fs.rmSync(path.join(DIR, "psql-input.sql"), { force: true });
+      const before = b.listBackups().length;
+      nextSecond();
+      await expect(b.restoreBackup(NAME)).rejects.toMatchObject({ kind: "accounts", message: expect.stringContaining("who was turned off since") as unknown });
+      await expect(b.restoreBackup(NAME, { stayOff: [boss] })).rejects.toMatchObject({ kind: "accounts", message: expect.stringContaining("their-boss") as unknown });
+      expect([fs.existsSync(path.join(DIR, "psql-input.sql")), b.listBackups().length]).toEqual([false, before]);
+      expect((await b.restoreBackup(NAME, { stayOff: [ids["ac-same"]] })).accounts.keptOff).toEqual(["their-ann"]);
+      expect(turnedOff()).toBe(String(ids["ac-same"]));
+      await b.setBackupSettings({});
+    });
+
+    it("the backup's only owner turned off since: refused, not left with nobody to turn anyone on", async () => {
+      const b = await import("./backup");
+      dumpHolds([ids["ac-off"], "ac-off", "admin", "x", null, 12], [ids["ac-same"], "ac-same", "member", "x", null, 16]);
+      await expect(b.restoreBackup(NAME)).rejects.toMatchObject({ kind: "accounts", message: expect.stringContaining("No owner would be on") as unknown });
+    });
+
+    it("an account turned off while the restore was starting stays off too", async () => {
+      const b = await import("./backup");
+      const { q } = await import("./queries/connection");
+      dumpHolds([boss, "ac-boss", "admin", "x", null, 11], [ids["ac-same"], "ac-same", "member", "x", null, 16]);
+      const gate = path.join(DIR, "late.gate");
+      const settled = syncs.settled;
+      nextSecond();
+      process.env.FAKE_DUMP_GATE = gate;
+      try {
+        const restoring = b.restoreBackup(NAME);
+        // Past its first look, its safety copy under way.
+        await expect.poll(() => syncs.settled).toBe(settled + 1);
+        await q("UPDATE users SET disabled_at = 9 WHERE id = ?", ids["ac-same"]);
+        fs.writeFileSync(gate, "go");
+        expect((await restoring).accounts.keptOff).toEqual(["ac-same"]);
+      } finally {
+        delete process.env.FAKE_DUMP_GATE;
+        fs.rmSync(gate, { force: true });
+      }
+      expect(turnedOff()).toBe(String(ids["ac-same"]));
+    });
   });
 
   it("what went wrong reaches the admin as such (the production server hides internal errors' words)", async () => {

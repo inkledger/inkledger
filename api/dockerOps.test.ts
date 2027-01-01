@@ -3,10 +3,10 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, writeSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Spawn, SpawnCall } from "../scripts/lib/docker-ops.mjs";
 import { END_ACCESS, LIVE_ACCESS, accessEnded } from "../scripts/lib/end-access.mjs";
-import { accountsBack, accountsNow, dumpTo, liveAccess, newImages, pgRestoreArgs, pgRestoreEndingAccessArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "../scripts/lib/docker-ops.mjs";
+import { accountsAfterRollback, accountsInDump, accountsNow, dumpTo, liveAccess, newImages, pgRestoreArgs, pgRestoreEndingAccessArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "../scripts/lib/docker-ops.mjs";
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -106,16 +106,38 @@ describe("docker-ops", () => {
     expect(liveAccess("abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toBeNull();
   });
 
-  it("accountsBack: names whoever a dump turns on again or gives an old password; says it in general when nobody can tell", () => {
-    const now = ["1 on aa boss", "2 off bb ann", "3 on cc bob", "4 off dd cleo", "5 on ee new"];
-    expect(accountsBack(now, ["1 on aa boss", "2 on bb ann", "3 on c0 bob", "4 off d0 cleo", "6 on ff gone"])?.split("\n")).toEqual([
-      expect.stringMatching(/^! Turned off since that dump, on again now: ann\. /),
-      expect.stringMatching(/^! Their password is the dump's again, not the one set since: bob\. /),
-    ]);
-    expect(accountsBack(now, now)).toBeNull();
-    expect(accountsBack(null, now)).toContain("turn off again whoever was turned off since");
-    expect(accountsNow("abc123", { spawn: recorder(() => ({ status: 0, stdout: "1 on aa boss\n" })).spawn })).toEqual(["1 on aa boss"]);
+  const ann = { id: 2, createdAt: 20, username: "ann", on: true, owner: false, password: "p" };
+  const held = "COPY public.users (id, username, role, disabled_at, created_at) FROM stdin;\n2\tann\tadmin\t\\N\t20\n\\.\n";
+
+  it("the accounts of a database, and of a dump: null or an error when they can't be read, never nobody", () => {
+    expect(accountsNow("abc123", { spawn: recorder(() => ({ status: 0, stdout: JSON.stringify(ann) + "\n" })).spawn })).toEqual([ann]);
     expect(accountsNow("abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toBeNull();
+    const file = path.join(tmp(), "in.dump");
+    writeFileSync(file, "PGDMP");
+    const read = recorder(() => ({ status: 0, stdout: held }));
+    expect(accountsInDump(file, "abc123", { spawn: read.spawn })).toMatchObject([{ id: 2, username: "ann", on: true, owner: true }]);
+    expect(read.calls[0]?.args).toEqual(["exec", "-i", "abc123", "pg_restore", "--data-only", "--schema=public", "--table=users", "--file=-"]);
+    expect(() => accountsInDump(file, "abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toThrow("can't be read");
+  });
+
+  it("an account kept off: turned off in the restore's own transaction, which then ends the dump's access too", () => {
+    const file = path.join(tmp(), "in.dump");
+    writeFileSync(file, "PGDMP");
+    const r = recorder();
+    restoreDump(file, "abc123", { off: [ann], spawn: r.spawn });
+    expect(r.calls[0]?.args).toEqual(pgRestoreEndingAccessArgs("abc123", { off: [ann] }));
+    expect(r.calls[0]?.args[3]).toMatch(/^END_ACCESS=[\s\S]*DELETE FROM public\.sessions[\s\S]*UPDATE public\.users SET disabled_at[^;]*id IN \(2\);\n$/);
+  });
+
+  it("an update's rollback goes on when the accounts can't be read, and says so", () => {
+    const file = path.join(tmp(), "in.dump");
+    writeFileSync(file, "PGDMP");
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(accountsAfterRollback(file, "abc123", { spawn: recorder(() => ({ status: 1 })).spawn })).toMatchObject({ known: false, off: [] });
+    expect(said).toHaveBeenCalled();
+    said.mockRestore();
+    const off = JSON.stringify({ ...ann, on: false });
+    expect(accountsAfterRollback(file, "abc123", { spawn: recorder((c) => ({ status: 0, stdout: c.args.includes("pg_restore") ? held : off })).spawn }).off).toMatchObject([{ id: 2 }]);
   });
 
   it("accessEnded: when something that opened no longer does, or nobody can say; what opened since doesn't count", () => {

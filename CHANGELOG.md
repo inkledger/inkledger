@@ -5,7 +5,7 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 ## 0.3.9 — 2027-01-01
 
 Who may give what, held to one rule everywhere: in Settings, in a sign-on provider's groups, and through SCIM. And what
-was ended stays ended: after a restore, and when an account is turned on again.
+was ended stays ended: after a restore, where whoever was turned off since stays off, and when an account is turned on again.
 
 ### Before you update
 - Look at who manages sign-in without being an owner. A provider whose groups or default access give account or
@@ -18,6 +18,11 @@ was ended stays ended: after a restore, and when an account is turned on again.
 - Restoring a backup now revokes every agent key and SCIM token in it, and its unused invite links stop: agents are
   linked again from the desktop app, an owner makes new SCIM tokens, and whoever was invited gets a new link. A
   cluster's restore (`--cluster --restore`) does the same, and signs everyone out as the app's does.
+- SCIM tokens made by someone who is turned off, or erased, end with this update: that directory stops until an owner
+  makes a new one. From now on turning off whoever made a token ends it for good, and the confirmation says so first.
+- Restoring a backup no longer turns anyone on again: whoever was turned off or erased since stays off until an owner
+  turns them on. Where nobody can say who that is (a new server, a database that doesn't answer), the restore asks
+  before it changes anything; on a cluster, and by hand, with `--keep-off <usernames | none>`.
 - Turning an account off, in Settings or through SCIM, now ends its agent keys, its Outlook add-in's key and its shared
   links for good. Turned on again, accounts turned off before this update included, they link them anew.
 
@@ -26,9 +31,8 @@ was ended stays ended: after a restore, and when an account is turned on again.
   as well.
 - A team with a lead is deleted only by someone who could take its lead out.
 - Before single sign-on is enforced, the page also names whose Outlook add-in stops, as it did for coding agents.
-- A cluster's restore names whoever was turned off since the dump and is on again, and whose password is the old one
-  again: accounts go back with it.
-- A dump loaded by hand: one more command ends the access it holds (docs/it/runbook-restore.md).
+- A restore names who it keeps off, whose password is the old one again, and who is an owner again and no longer was.
+- A dump loaded by hand: one more command ends the access it holds and keeps off whoever left (docs/it/runbook-restore.md).
 - An invite link opens its account only while whoever made it could still give what the account holds now.
 - Audit: what a provider's groups give, before and after; the Outlook add-in's key made or revoked; modules installed
   from a file; refused downloads of backups and of the log.

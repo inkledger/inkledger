@@ -56,6 +56,11 @@ describe("docker-update --cluster", () => {
     expect(() => parseArgs(["--canary", "0fef6783", "--rehearse-rollback"])).toThrow();
     expect(parseArgs(["--restore", "x", "--stay-stopped"]).stayStopped).toBe(true);
     expect(() => parseArgs(["--cluster", "--stay-stopped"])).toThrow();
+    expect(parseArgs(["--restore", "x"]).keepOff).toBeNull();
+    expect(parseArgs(["--restore", "x", "--keep-off", "Ann,bob"]).keepOff).toEqual(["ann", "bob"]);
+    expect(parseArgs(["--restore", "x", "--keep-off", "none"]).keepOff).toEqual([]);
+    expect(() => parseArgs(["--restore", "x", "--keep-off"])).toThrow();
+    expect(() => parseArgs(["--cluster", "--keep-off", "ann"])).toThrow();
     // A typo never falls back to the single stack's update.
     expect(() => parseArgs(["--clustr"])).toThrow();
   });

@@ -9,6 +9,7 @@ import { and, eq, isNull, lt, or } from "drizzle-orm";
 import { identityProviders, scimTokens, type IdentityProvider, type User } from "@db/schema";
 import { SCIM_BASE } from "@contracts/sso";
 import type { AuditAction } from "@contracts/audit";
+import { tokensEnded } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { sha256Hex } from "../lib/hash";
 import { recordAs } from "../lib/audit";
@@ -201,7 +202,7 @@ export function registerScimRoutes(app: Hono<{ Bindings: HttpBindings }>): void 
     if (fields.active === false) intents.set(c.req.raw, "scim.deactivateUser");
     const u = await scimUserById(who(c), c.req.param("id") ?? "");
     const out = await updateUser(who(c), u, fields);
-    await audit(c, out.deactivated ? "scim.deactivateUser" : out.reactivated ? "scim.reactivateUser" : action, { target: userTarget(out.user), before: { username: u.username, userName: u.scimUserName, active: !u.disabledAt }, after: { username: out.user.username, userName: out.user.scimUserName, active: !out.user.disabledAt } });
+    await audit(c, out.deactivated ? "scim.deactivateUser" : out.reactivated ? "scim.reactivateUser" : action, { target: userTarget(out.user), before: { username: u.username, userName: u.scimUserName, active: !u.disabledAt }, after: { username: out.user.username, userName: out.user.scimUserName, active: !out.user.disabledAt, ...tokensEnded(out.tokens) } });
     return send(c, await userResource(out.user));
   };
   scim.put("/Users/:id", h(write("scim.replaceUser", "user", async (c) => update(c, userFields(await body(c)), "scim.replaceUser"))));
@@ -209,8 +210,8 @@ export function registerScimRoutes(app: Hono<{ Bindings: HttpBindings }>): void 
   // Never a hard delete (erasure is another matter): the account is turned off and signed out.
   scim.delete("/Users/:id", h(write("scim.deactivateUser", "user", async (c) => {
     const u = await scimUserById(who(c), c.req.param("id") ?? "");
-    const out = u.disabledAt ? u : await deactivate(u);
-    await audit(c, "scim.deactivateUser", { target: userTarget(out), before: { username: u.username, active: !u.disabledAt }, after: { username: out.username, active: false } });
+    const out = u.disabledAt ? { user: u, tokens: 0 } : await deactivate(u);
+    await audit(c, "scim.deactivateUser", { target: userTarget(out.user), before: { username: u.username, active: !u.disabledAt }, after: { username: out.user.username, active: false, ...tokensEnded(out.tokens) } });
     return c.body(null, 204);
   })));
 

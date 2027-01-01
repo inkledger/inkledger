@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from "drizzle-orm";
-import { connections, roleAssignments, teamMembers, teams, users, type User } from "@db/schema";
+import { connections, identityProviders, roleAssignments, scimTokens, teamMembers, teams, users, type User } from "@db/schema";
 import { PERMISSIONS, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { NoFreeSeat, seatChanges, seatsFor, syncSeats } from "../store/seats";
@@ -17,6 +17,8 @@ import {
   codeOpenersOf,
   createInvite,
   endAccessOf,
+  endAccountOf,
+  tokensEnded,
   grantedOf,
   grantsOf,
   lockOwners,
@@ -301,7 +303,14 @@ export const usersRouter = createRouter({
           .groupBy(connections.userId)
       ).map((c) => [c.userId, c.n]),
     );
-    return all.map((u) => ({ ...row(u, places.get(u.id)), connections: counts.get(u.id) ?? 0 }));
+    // Whose SCIM tokens they made: turning them off stops those directories (endAccountOf), said before it is done.
+    const made = await getDb()
+      .selectDistinct({ userId: scimTokens.createdBy, name: identityProviders.name })
+      .from(scimTokens)
+      .innerJoin(identityProviders, eq(identityProviders.id, scimTokens.providerId))
+      .where(isNull(scimTokens.revokedAt))
+      .orderBy(asc(identityProviders.name));
+    return all.map((u) => ({ ...row(u, places.get(u.id)), connections: counts.get(u.id) ?? 0, provisions: made.filter((m) => m.userId === u.id).map((m) => m.name) }));
   }),
 
   /** A new account and its one-time invite link (no mail leaves the server: the admin hands it over). */
@@ -478,6 +487,7 @@ export const usersRouter = createRouter({
 
   setDisabled: manage.input(z.object({ id: z.number().int(), disabled: z.boolean() })).mutation(async ({ input, ctx }) => {
     const user = await target(input.id, ctx.user);
+    let ended = 0;
     const [updated] = await writeAccount(ctx.user, user, input.disabled, async (db, me) => {
       // Turned off is free; on again gives it back what it reads.
       if (!input.disabled) await assertMayGiveCode(me, await codeOpenersOf(user, db), db);
@@ -488,11 +498,11 @@ export const usersRouter = createRouter({
         .where(asChecked(user, me))
         .returning();
       // Turned off or on: what opened it before opens it no more. Asked again for what it is already, it changes nothing.
-      if (out.length && (input.disabled || was?.disabledAt)) await endAccessOf(db, user.id);
+      if (out.length && (input.disabled || was?.disabledAt)) ended = await endAccountOf(db, user.id);
       return out;
     });
     if (!updated) throw notAllowed();
-    ctx.audit.set({ target: userTarget(updated), before: { username: user.username, disabled: Boolean(user.disabledAt) }, after: { username: updated.username, disabled: Boolean(updated.disabledAt) } });
+    ctx.audit.set({ target: userTarget(updated), before: { username: user.username, disabled: Boolean(user.disabledAt) }, after: { username: updated.username, disabled: Boolean(updated.disabledAt), ...tokensEnded(ended) } });
     return row(await withAccess(updated), await placesOf(updated.id));
   }),
 });

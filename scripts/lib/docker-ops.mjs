@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import { END_ACCESS, LIVE_ACCESS } from "./end-access.mjs";
+import { ACCOUNTS_IN_DUMP, ACCOUNTS_NOW, accountsAfter, accountsIn, turnOffSql } from "./restore-accounts.mjs";
 
 /** Local time, as the backups already there are named (20261221-093504). */
 export function stamp(d = new Date()) {
@@ -50,8 +51,8 @@ const RESTORE_ENDING_ACCESS = String.raw`{
   printf %s "$END_ACCESS"
 } | psql --no-psqlrc --quiet --output=/dev/null --single-transaction -v ON_ERROR_STOP=1 -U inkledger -d inkledger`;
 
-/** docker's arguments for the same restore when it ends the access the dump holds. */
-export const pgRestoreEndingAccessArgs = (container, { noAcl = false } = {}) => ["exec", "-i", "-e", `END_ACCESS=${END_ACCESS}`, container, "sh", "-c", RESTORE_ENDING_ACCESS, "sh", ...(noAcl ? ["--no-acl"] : [])];
+/** docker's arguments for the same restore when it ends the access the dump holds, and turns off the accounts in `off`. */
+export const pgRestoreEndingAccessArgs = (container, { noAcl = false, off = [] } = {}) => ["exec", "-i", "-e", `END_ACCESS=${END_ACCESS}${turnOffSql(off)}`, container, "sh", "-c", RESTORE_ENDING_ACCESS, "sh", ...(noAcl ? ["--no-acl"] : [])];
 
 /** What opens an account now (end-access.mjs, LIVE_ACCESS), or null when the database can't say. */
 export function liveAccess(container, { spawn = spawnSync } = {}) {
@@ -59,39 +60,46 @@ export function liveAccess(container, { spawn = spawnSync } = {}) {
   return r.status === 0 ? (r.stdout ?? "").split("\n").filter(Boolean) : null;
 }
 
-/** Each account as it may sign in now ("id off|on <digest of its password> name"), or null when the database can't say. */
+/** The accounts of the database as it is (restore-accounts.mjs), or null when it can't say. */
 export function accountsNow(container, { spawn = spawnSync } = {}) {
-  const sql = "SELECT id || ' ' || CASE WHEN disabled_at IS NULL THEN 'on' ELSE 'off' END || ' ' || md5(coalesce(password_hash, '')) || ' ' || coalesce(username, '#' || id) FROM users ORDER BY id";
-  const r = spawn("docker", ["exec", container, "psql", "--no-psqlrc", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "inkledger", "-Atc", sql], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  return r.status === 0 ? (r.stdout ?? "").split("\n").filter(Boolean) : null;
+  const r = spawn("docker", ["exec", container, "psql", "--no-psqlrc", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "inkledger", "-Atc", ACCOUNTS_NOW], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  return r.status === 0 ? (r.stdout ?? "").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : null;
+}
+
+/** The accounts a dump holds, read with the container's pg_restore: nothing is loaded. */
+export function accountsInDump(file, container, { tag = "docker-update", spawn = spawnSync } = {}) {
+  const fd = openSync(file, "r");
+  try {
+    const r = spawn("docker", ["exec", "-i", container, "pg_restore", ...ACCOUNTS_IN_DUMP], { stdio: [fd, "pipe", "inherit"], encoding: "utf8", maxBuffer: 1024 * 1024 * 1024 });
+    if (r.status !== 0) throw new Error(`${tag}: ${file}: its accounts can't be read (${r.status ?? r.signal})`);
+    return accountsIn(r.stdout ?? "");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
- * What to say after a dump took the database's place: accounts and passwords are the dump's, so whoever was
- * turned off since is on again, and a password changed since is the old one. Null when there is nobody.
+ * Who is on after an update's rollback loads the dump it made a moment before. Nobody is asked and nothing
+ * here stops it, the version before must come back: accounts that can't be read are said (accountsSaid).
  */
-export function accountsBack(before, after) {
-  if (!before || !after) return "! Accounts and passwords are the dump's: turn off again whoever was turned off since, and reset again any password reset since (Settings › Users)";
-  const read = (lines) => new Map(lines.map((l) => /^(\d+) (on|off) (\S+) (.*)$/.exec(l)).filter(Boolean).map(([, id, state, password, name]) => [id, { off: state === "off", password, name }]));
-  const then = read(before);
-  const on = [...read(after)].filter(([id, a]) => !a.off && then.has(id)).map(([id, a]) => ({ name: a.name, was: then.get(id), password: a.password }));
-  const turnOff = on.filter((a) => a.was.off).map((a) => a.name);
-  const reset = on.filter((a) => !a.was.off && a.was.password !== a.password).map((a) => a.name);
-  const lines = [
-    ...(turnOff.length ? [`! Turned off since that dump, on again now: ${turnOff.join(", ")}. Turn them off again (Settings › Users)`] : []),
-    ...(reset.length ? [`! Their password is the dump's again, not the one set since: ${reset.join(", ")}. Reset it if it was changed because someone knew it (Settings › Users)`] : []),
-  ];
-  return lines.length ? lines.join("\n") : null;
+export function accountsAfterRollback(file, container, o = {}) {
+  try {
+    return accountsAfter(accountsInDump(file, container, o), accountsNow(container, o));
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    return accountsAfter([], null);
+  }
 }
 
 /**
  * A dump restored into the (empty) inkledger database; throws when pg_restore fails. endAccess: the
- * sessions, keys, tokens and links it holds open nothing (any dump but one made a moment ago).
+ * sessions, keys, tokens and links it holds open nothing (any dump but one made a moment ago). off: accounts
+ * of the dump that stay turned off (restore-accounts.mjs); any, and its access ends too.
  */
-export function restoreDump(file, container, { noAcl = false, endAccess = false, tag = "docker-update", spawn = spawnSync } = {}) {
+export function restoreDump(file, container, { noAcl = false, endAccess = false, off = [], tag = "docker-update", spawn = spawnSync } = {}) {
   const fd = openSync(file, "r");
   try {
-    const r = spawn("docker", endAccess ? pgRestoreEndingAccessArgs(container, { noAcl }) : pgRestoreArgs(container, { noAcl }), { stdio: [fd, "inherit", "inherit"] });
+    const r = spawn("docker", endAccess || off.length ? pgRestoreEndingAccessArgs(container, { noAcl, off }) : pgRestoreArgs(container, { noAcl }), { stdio: [fd, "inherit", "inherit"] });
     if (r.status !== 0) throw new Error(`${tag}: pg_restore failed (${r.status ?? r.signal})`);
   } finally {
     closeSync(fd);

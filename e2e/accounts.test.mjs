@@ -1,6 +1,9 @@
 // Accounts in the browser: a new server's first sign-in, and an invite.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { answered, dialogInEveryLook, fakeProcedures, start, withApp } from "./harness.mjs";
 
 test("first start: the admin signs in with the default password, must change it, then invites someone who sets their own", () =>
@@ -113,7 +116,9 @@ test("turning an account off says what ends with it, and does nothing until it i
     const now = Date.now();
     await db.q("INSERT INTO users (id, username, display_name, created_at) VALUES (2, 'bea', 'Beatrice Longname-Example', ?)", now);
     await db.q("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (2, 'turned-off-key', 'inkledger app', ?)", now);
-    const state = async () => (await db.q("SELECT u.disabled_at IS NOT NULL AS off, k.revoked_at IS NOT NULL AS revoked FROM users u JOIN agent_keys k ON k.user_id = u.id WHERE u.id = 2"))[0];
+    await db.q("INSERT INTO identity_providers (id, kind, name, created_at) VALUES (1, 'oidc', 'Example Directory', ?)", now);
+    await db.q("INSERT INTO scim_tokens (provider_id, token_hash, created_by, created_at) VALUES (1, 'turned-off-token', 2, ?)", now);
+    const state = async () => (await db.q("SELECT u.disabled_at IS NOT NULL AS off, k.revoked_at IS NOT NULL AND s.revoked_at IS NOT NULL AS revoked FROM users u JOIN agent_keys k ON k.user_id = u.id JOIN scim_tokens s ON s.created_by = u.id WHERE u.id = 2"))[0];
     const choose = async (name) => {
       await page.getByRole("button", { name: "Actions for Beatrice Longname-Example" }).click();
       await page.getByRole("menuitem", { name, exact: true }).click();
@@ -123,6 +128,7 @@ test("turning an account off says what ends with it, and does nothing until it i
     await choose("Turn off…");
     const dialog = page.getByRole("alertdialog", { name: "Turn off Beatrice Longname-Example?" });
     await dialog.waitFor();
+    await dialog.getByText("SCIM provisioning from Example Directory stops too", { exact: false }).waitFor();
     await dialogInEveryLook(page, dialog, process.env.ACCOUNTS_SHOT);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await dialog.waitFor({ state: "detached" });
@@ -140,3 +146,61 @@ test("turning an account off says what ends with it, and does nothing until it i
     await on;
     assert.deepEqual(await state(), { off: false, revoked: true }, "on again, its key still revoked");
   }));
+
+// A backup doesn't know who was turned off since: the page says who stays off, and asks when the server can't know either.
+test("restoring a backup says who stays off; on a server it wasn't made on, it asks who gets back in", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ikl-e2e-restore-"));
+  const held = join(dir, "users.copy");
+  // The real tools run against Postgres (scripts/restore-access.ts); here stand-ins give the accounts and take the SQL.
+  const tool = (name, body) => {
+    writeFileSync(join(dir, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
+    return join(dir, name);
+  };
+  const env = {
+    BACKUP_DIR: dir,
+    PG_DUMP_BIN: tool("pg_dump", 'for a in "$@"; do case "$a" in --file=*) echo dump > "${a#--file=}";; esac; done'),
+    PG_RESTORE_BIN: tool("pg_restore", 'case "$*" in *--table=users*) echo "COPY public.users (id, username, role, password_hash, disabled_at, created_at) FROM stdin;"; cat "' + held + "\"; echo '\\.';; *) echo '-- the dump';; esac"),
+    PSQL_BIN: tool("psql", 'cat > "' + join(dir, "psql.sql") + '"'),
+  };
+  writeFileSync(join(dir, "inkledger-20260101-020000.dump"), "dump");
+  return withApp({ env, viewport: { width: 390, height: 844 } }, async ({ page, base, db }) => {
+    await db.q("INSERT INTO users (id, username, display_name, disabled_at, created_at) VALUES (2, 'bea', 'Beatrice', 5, 20), (3, 'carlo-with-a-rather-long-username', 'Carlo', NULL, 30)");
+    const [me] = await db.q("SELECT username, created_at FROM users WHERE id = 1");
+    const holds = (shift, role = "admin") =>
+      writeFileSync(held, [[1, me.username, role, "then", "\\N", Number(me.created_at) + shift], [2, "bea", "member", "\\N", "\\N", 20 + shift], [3, "carlo-with-a-rather-long-username", "member", "\\N", "\\N", 30 + shift]].map(r => r.join("\t") + "\n").join(""));
+    const turnedOff = () => /id IN \(([^)]*)\)/.exec(readFileSync(join(dir, "psql.sql"), "utf8"))?.[1];
+    const open = async () => {
+      await page.goto(base + "/settings/backup");
+      await page.locator("#backup-files").getByRole("listitem").filter({ hasText: "inkledger-20260101-020000.dump" }).getByRole("button", { name: "Restore" }).click();
+      return page.getByRole("alertdialog", { name: "Restore this backup?" });
+    };
+    const restored = async dialog => {
+      const done = answered(page, "backup.restore");
+      const again = page.waitForEvent("load");
+      await dialog.getByRole("button", { name: "Restore" }).click();
+      await done;
+      await again;
+    };
+
+    // Another server's backup: nobody is let in until someone says who, an owner among them.
+    holds(1);
+    let dialog = await open();
+    await dialog.getByRole("group", { name: "Who gets back in?" }).waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Restore" }).isDisabled(), true, "nobody chosen");
+    await dialogInEveryLook(page, dialog, process.env.RESTORE_SHOT && process.env.RESTORE_SHOT + "-ask");
+    await dialog.getByRole("checkbox", { name: "bea" }).click();
+    assert.equal(await dialog.getByRole("button", { name: "Restore" }).isDisabled(), true, "no owner chosen");
+    await dialog.getByRole("checkbox", { name: me.username }).click();
+    await restored(dialog);
+    assert.equal(turnedOff(), "3");
+
+    // This server's own: it says who stays off, and whose password is the old one.
+    holds(0);
+    dialog = await open();
+    await dialog.getByText("These stay off, turned off or deleted since the backup: bea.", { exact: false }).waitFor();
+    await dialog.getByText("These have the password they had then: " + me.username, { exact: false }).waitFor();
+    await dialogInEveryLook(page, dialog, process.env.RESTORE_SHOT && process.env.RESTORE_SHOT + "-said");
+    await restored(dialog);
+    assert.equal(turnedOff(), "2");
+  });
+});

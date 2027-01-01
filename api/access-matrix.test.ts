@@ -26,7 +26,7 @@ process.env.BACKUP_DIR = DIR;
 process.env.AUDIT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "ikl-access-audit-"));
 // A restore that loads nothing: what the tables hold is what "the backup" held.
 process.env.PG_DUMP_BIN = tool("pg_dump", 'for a in "$@"; do case "$a" in --file=*) echo dump > "${a#--file=}";; esac; done');
-process.env.PG_RESTORE_BIN = tool("pg_restore", "echo '-- the dump'");
+process.env.PG_RESTORE_BIN = tool("pg_restore", "echo 'COPY public.users (id) FROM stdin;'; echo '\\.'");
 process.env.PSQL_BIN = tool("psql", "cat > /dev/null");
 
 const q = async <T = Record<string, unknown>>(text: string, ...params: unknown[]) => (await import("./queries/connection")).q<T>(text, ...params);
@@ -537,14 +537,14 @@ const ENDS: Record<string, { run: (p: Person) => Promise<unknown>; open: readonl
     open: ["an invite link", "a SCIM token they made"],
     why: "the invite is another account's",
   },
-  "turned off": { run: (p) => onBoth(p, (id) => boss().users.setDisabled({ id, disabled: true })), open: ["a SCIM token they made"] },
+  "turned off": { run: (p) => onBoth(p, (id) => boss().users.setDisabled({ id, disabled: true })), open: [] },
   "turned off, then on": {
     run: (p) => onBoth(p, async (id) => {
       await boss().users.setDisabled({ id, disabled: true });
       await boss().users.setDisabled({ id, disabled: false });
     }),
-    open: ["the password", "a SCIM token they made"],
-    why: "they sign in and make new ones; the token is the server's, and what it may do is asked of them as they are",
+    open: ["the password"],
+    why: "they sign in and make new ones",
   },
   "turned on again, its keys still there": {
     run: (p) => onBoth(p, async (id) => {
@@ -552,15 +552,15 @@ const ENDS: Record<string, { run: (p: Person) => Promise<unknown>; open: readonl
       await q("UPDATE users SET disabled_at = 5 WHERE id = ?", id);
       await boss().users.setDisabled({ id, disabled: false });
     }),
-    open: ["the password", "a SCIM token they made"],
+    open: ["the password"],
   },
-  "turned off, then on, by SCIM": { run: (p) => onBoth(p, (id) => bySCIM(id, [false, true])), open: ["the password", "a SCIM token they made"] },
+  "turned off, then on, by SCIM": { run: (p) => onBoth(p, (id) => bySCIM(id, [false, true])), open: ["the password"] },
   "turned on again by SCIM, its keys still there": {
     run: (p) => onBoth(p, async (id) => {
       await q("UPDATE users SET disabled_at = 5 WHERE id = ?", id);
       await bySCIM(id, [true]);
     }),
-    open: ["the password", "a SCIM token they made"],
+    open: ["the password"],
   },
   "single sign-on enforced": {
     run: async () => q("UPDATE identity_providers SET enforced = 1 WHERE id = ?", await provider()),
@@ -580,7 +580,7 @@ const ENDS: Record<string, { run: (p: Person) => Promise<unknown>; open: readonl
       const invited = await userNow(invitedOf.get(p.id) ?? 0);
       await boss().users.erase({ id: invited.id, confirmUsername: invited.username ?? "" });
     },
-    open: ["a SCIM token they made"],
+    open: [],
   },
 };
 
@@ -631,6 +631,7 @@ const WRITERS: Record<string, Writer> = {
   "api/queries/accounts.ts invites": { writes: 5, cases: ["users.reinvite", "an invite link kept", "turned off, then on"] },
   "api/queries/accounts.ts mail_addin_keys": { writes: 1, cases: ["an admin resets it", "turned off, then on", "turned off, then on, by SCIM"] },
   "api/queries/accounts.ts remembered_devices": { writes: 2, cases: ["they change their password", "an admin resets it", "turned off"] },
+  "api/queries/accounts.ts scim_tokens": { writes: 2, cases: ["turned off", "turned off, then on", "turned off, then on, by SCIM", "erased"] },
   "api/queries/accounts.ts sessions": { writes: 1, cases: ["they change their password", "an admin resets it", "turned off"] },
   "api/queries/accounts.ts users": { writes: 2, why: "the first owner of a new server; a module given (a seat, not a power)" },
   "api/queries/connection.ts sessions": { writes: 1, why: "sessions past their date" },
@@ -670,6 +671,7 @@ const WRITERS: Record<string, Writer> = {
   "scripts/lib/end-access.mjs remembered_devices": { writes: 1, cases: ["a backup restored"] },
   "scripts/lib/end-access.mjs scim_tokens": { writes: 1, cases: ["a backup restored"] },
   "scripts/lib/end-access.mjs sessions": { writes: 1, cases: ["a backup restored"] },
+  "scripts/lib/restore-accounts.mjs users": { writes: 2, why: "turns accounts off alone, as a dump is loaded: scripts/restore-access.ts, on a real one" },
   "scripts/lighthouse.mjs invites": { writes: 1, why: "a throwaway server's own database" },
   "scripts/lighthouse.mjs users": { writes: 1, why: "a throwaway server's own database" },
   "scripts/pg-import.mjs users": { writes: 1, why: "an older server moved whole, from the database it runs on: not a dump" },

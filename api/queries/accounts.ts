@@ -5,7 +5,7 @@ import { sha256Hex } from "../lib/hash";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import { agentKeys, codeRepositoryAccess, invites, mailAddinKeys, rememberedDevices, roleAssignments, roles, serverSettings, sessions, settings, teamMembers, teams, users, type RoleRow, type User } from "@db/schema";
+import { agentKeys, codeRepositoryAccess, invites, mailAddinKeys, rememberedDevices, roleAssignments, roles, scimTokens, serverSettings, sessions, settings, teamMembers, teams, users, type RoleRow, type User } from "@db/schema";
 import { DEFAULT_ADMIN, INVITE_DAYS, withImplied, OWNER_ONLY_PERMISSIONS, PERMISSIONS, type Permission, type Role, type RoleScope, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { env } from "../lib/env";
@@ -468,12 +468,41 @@ export async function endAccessOf(tx: Tx, userId: number): Promise<void> {
   await tx.delete(invites).where(and(eq(invites.userId, userId), isNull(invites.usedAt)));
 }
 
-/** Remembered devices and invite links past their date: nothing opens with them any more, so they go (with the sessions' purge). */
-export async function purgeExpiredAccess(now = Date.now()): Promise<{ devices: number; invites: number }> {
+/**
+ * The account turned off, or on again: everything that opens it ends (endAccessOf), and the SCIM tokens it
+ * made with it, for good. A reset password doesn't come here: a token is the directory's, which goes on.
+ * Returns how many tokens: what they fed stops, which the audit says.
+ */
+export async function endAccountOf(tx: Tx, userId: number): Promise<number> {
+  await endAccessOf(tx, userId);
+  return endScimTokensOf(tx, userId);
+}
+
+/** The SCIM tokens an account made stop, for good: it is turned off, on again, or erased. */
+export async function endScimTokensOf(tx: Tx, userId: number): Promise<number> {
+  return (await tx.update(scimTokens).set({ revokedAt: new Date() }).where(and(eq(scimTokens.createdBy, userId), isNull(scimTokens.revokedAt))).returning({ id: scimTokens.id })).length;
+}
+/** As the audit keeps it, when there was any. */
+export const tokensEnded = (n: number) => (n > 0 ? { provisioningEnded: n } : {});
+
+/** SCIM tokens whose maker was turned off or erased before that ended them: with the purge below, at the first start too. */
+async function endOrphanScimTokens(): Promise<number> {
+  const off = getDb().select({ id: users.id }).from(users).where(isNotNull(users.disabledAt));
+  const ended = await getDb()
+    .update(scimTokens)
+    .set({ revokedAt: new Date() })
+    .where(and(isNull(scimTokens.revokedAt), or(isNull(scimTokens.createdBy), inArray(scimTokens.createdBy, off))))
+    .returning({ id: scimTokens.id });
+  if (ended.length) console.warn(`[scim] ${ended.length} token(s) ended: whoever made them is turned off or erased. An owner makes new ones in Settings › Single sign-on`);
+  return ended.length;
+}
+
+/** Remembered devices and invite links past their date: nothing opens with them any more, so they go (with the sessions' purge). SCIM tokens nobody answers for end. */
+export async function purgeExpiredAccess(now = Date.now()): Promise<{ devices: number; invites: number; scimTokens: number }> {
   const db = getDb();
   const devices = await db.delete(rememberedDevices).where(sql`${rememberedDevices.expiresAt} <= ${now}`).returning({ id: rememberedDevices.id });
   const links = await db.delete(invites).where(sql`${invites.expiresAt} <= ${now}`).returning({ id: invites.id });
-  return { devices: devices.length, invites: links.length };
+  return { devices: devices.length, invites: links.length, scimTokens: await endOrphanScimTokens() };
 }
 
 const hashToken = (token: string) => sha256Hex(token);

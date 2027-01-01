@@ -7,7 +7,7 @@ import { getServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { agentKeys, decisions, invites, mailAddinKeys, rememberedDevices, scimTokens, sessions, settings, users } from "@db/schema";
 import { resetServerHostsCache } from "./lib/serverHosts";
-import { getDb, migrateDb, migrationsFolder } from "./queries/connection";
+import { getDb, migrateDb, migrationsFolder, q } from "./queries/connection";
 import { baselineWhen, readMigrations, type MigrationFile } from "./queries/migrationCompat";
 import { enterMaintenance, leaveMaintenance } from "./lib/maintenance";
 import { lastAuditHash, recordRestoreFile, recordSystem } from "./lib/audit";
@@ -15,6 +15,7 @@ import { t } from "@contracts/i18n";
 import { backupFailed, backupSucceeded } from "./ops/alerts";
 import { privateFile, runTool } from "./lib/runTool";
 import { END_ACCESS } from "../scripts/lib/end-access.mjs";
+import { ACCOUNTS_IN_DUMP, ACCOUNTS_NOW, accountName, accountsAfter, accountsIn, turnOffSql, type AccountsAfter, type HeldAccount } from "../scripts/lib/restore-accounts.mjs";
 
 /**
  * Database backups (pg_dump, custom format) into a folder outside the
@@ -169,10 +170,10 @@ export function pgTarget(): { url: string; env: NodeJS.ProcessEnv } {
  */
 const EMPTY_DATABASE = "SET client_min_messages = warning;\nDROP SCHEMA IF EXISTS drizzle CASCADE;\nDROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n";
 
-/** A request about a backup that can't be (no such name, no such file), as opposed to one that failed. */
+/** A request about a backup that can't be (no such name, no such file, nobody said who stays off), as opposed to one that failed. */
 export class BackupError extends Error {
-  readonly kind: "invalid" | "notFound" | "busy";
-  constructor(kind: "invalid" | "notFound" | "busy", message: string) {
+  readonly kind: "invalid" | "notFound" | "busy" | "accounts";
+  constructor(kind: BackupError["kind"], message: string) {
     super(message);
     this.kind = kind;
   }
@@ -210,7 +211,8 @@ export function newerBackupRefused(migrations: readonly MigrationFile[]): string
   );
 }
 
-export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, file: string): Promise<void> {
+/** `off`: accounts of the backup turned off in the same transaction (restore-accounts.mjs). */
+export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, file: string, off: readonly HeldAccount[] = []): Promise<void> {
   return new Promise((resolve, reject) => {
     const restoreBin = process.env.PG_RESTORE_BIN ?? "pg_restore";
     const psqlBin = process.env.PSQL_BIN ?? "psql";
@@ -240,7 +242,7 @@ export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, fil
       // know) is refused, or the server would be left on a schema it can't start on.
       // In the same transaction too: the backup's sessions, devices, keys, tokens and links end.
       // (Schema-qualified: the dump's SQL empties the search path.)
-      if (code === 0) psql.stdin.end(`${END_ACCESS}${newerBackupRefused(readMigrations(migrationsFolder()))}`);
+      if (code === 0) psql.stdin.end(`${END_ACCESS}${turnOffSql(off)}${newerBackupRefused(readMigrations(migrationsFolder()))}`);
       else fail(new Error(err.trim() || t("server.backup.exitedWith", { bin: restoreBin, code: code ?? "?" })));
     });
     psql.on("close", (code) => {
@@ -299,6 +301,39 @@ export function runBackup(): Promise<string> {
   return running;
 }
 
+/** A backup's path, when there is such a file. */
+function backupFile(name: string): string {
+  if (!BACKUP_FILE.test(name)) throw new BackupError("invalid", t("server.backup.invalid"));
+  const file = path.join(backupDir(), name);
+  if (!fs.existsSync(file)) throw new BackupError("notFound", t("server.backup.notFound"));
+  return file;
+}
+
+const heldIn = async (file: string) => accountsIn(await runTool(process.env.PG_RESTORE_BIN ?? "pg_restore", [...ACCOUNTS_IN_DUMP, file]));
+/** What the backup's accounts would become now: the data of now says who was turned off, or erased, since. */
+async function accountsAfterNow(held: readonly HeldAccount[], stayOff: readonly number[] | null): Promise<AccountsAfter> {
+  const now = await q<{ account: HeldAccount }>(ACCOUNTS_NOW);
+  return accountsAfter(held, now.map((r) => r.account), stayOff && ((a) => stayOff.includes(a.id)));
+}
+
+/** Names alone: what a page shows. */
+const named = (list: readonly HeldAccount[]) => list.map(accountName);
+const saidOf = (a: AccountsAfter) => ({ keptOff: named(a.off), oldPassword: named(a.oldPassword), ownerAgain: named(a.ownerAgain) });
+export type RestoredAccounts = ReturnType<typeof saidOf>;
+/** What the audit keeps of them: ids (a name would outlive its account's erasure), and how many (a long list is cut there; the file copy has it whole). */
+const counted = (list: readonly HeldAccount[]) => ({ count: list.length, ids: list.map((a) => a.id) });
+const auditedOf = (a: AccountsAfter) => ({ keptOff: counted(a.off), ownerAgain: counted(a.ownerAgain) });
+
+/**
+ * Before a restore: who stays off after it, whose password is the old one again, who is an owner again.
+ * `ask`: this server's data can't say who was turned off since (it isn't the backup's own: a new server),
+ * so whoever restores does, among these.
+ */
+export async function restorePreview(name: string): Promise<RestoredAccounts & { ask: { id: number; name: string; owner: boolean }[] | null }> {
+  const after = await accountsAfterNow(await heldIn(backupFile(name)), null);
+  return { ...saidOf(after), ask: after.refused === "who" ? after.on.map((a) => ({ id: a.id, name: accountName(a), owner: a.owner })) : null };
+}
+
 /**
  * Replace the database with a backup. A safety backup of the current data
  * comes first, so a wrong pick can be undone.
@@ -309,15 +344,21 @@ export async function restoreBackup(
    * Whoever restores stays signed in, and their device remembered (when their account,
    * same id and name, is in the backup and on).
    */
-  opts: { keepSession?: Keep; by?: { userId: number; label: string } } = {},
-): Promise<{ safety: string; preRestoreLastHash: string }> {
-  if (!BACKUP_FILE.test(name)) throw new BackupError("invalid", t("server.backup.invalid"));
-  const file = path.join(backupDir(), name);
-  if (!fs.existsSync(file)) throw new BackupError("notFound", t("server.backup.notFound"));
+  opts: { keepSession?: Keep; by?: { userId: number; label: string }; stayOff?: readonly number[] } = {},
+): Promise<{ safety: string; preRestoreLastHash: string; accounts: RestoredAccounts; audited: ReturnType<typeof auditedOf> }> {
+  const file = backupFile(name);
   // One at a time: a second one's end would reopen the server while the first still replaces the data.
   if (restoring) throw new BackupError("busy", t("server.backup.busy"));
   restoring = name;
   try {
+    const held = await heldIn(file);
+    /** Who will be on, or why it can't go: nobody said who was turned off since, or no owner would be on. */
+    const decided = async () => {
+      const after = await accountsAfterNow(held, opts.stayOff ?? null);
+      if (after.refused) throw new BackupError("accounts", after.refused === "who" ? t("server.backup.sayWhoStaysOff", { name }) : t("server.backup.noOwnerOn", { names: named(after.on.filter((a) => a.owner)).join(", ") }));
+      return after;
+    };
+    await decided();
     // The restorer's remembered device as it is now (the backup's goes with everyone's).
     const device = opts.keepSession?.deviceId
       ? (
@@ -344,13 +385,16 @@ export async function restoreBackup(
       const safety = await runBackup();
       // The log as it stood: the file keeps it, whatever the backup's log says after.
       const preRestoreLastHash = await lastAuditHash();
-      const said = { name, actorUserId: opts.by?.userId ?? null, actorLabel: opts.by?.label ?? "", lastHash: preRestoreLastHash, safety };
+      // Asked again now that nothing writes: someone may have been turned off a moment ago.
+      const after = await decided();
+      const accounts = saidOf(after);
+      const said = { name, actorUserId: opts.by?.userId ?? null, actorLabel: opts.by?.label ?? "", lastHash: preRestoreLastHash, safety, keptOff: after.off.map((a) => a.id) };
       recordRestoreFile("before", said);
       // The newest share-link generation now: a link revoked since the backup stays revoked.
       const [{ shares }] = await getDb().select({ shares: sql<number>`coalesce(max(${settings.shareLinkGeneration}), 0)`.mapWith(Number) }).from(settings);
       let replaced = false;
       try {
-        await restoreInto(pgTarget(), file);
+        await restoreInto(pgTarget(), file, after.off);
         replaced = true;
         // A backup from an older version lacks the newest columns: bring it up to date.
         await migrateDb();
@@ -376,7 +420,7 @@ export async function restoreBackup(
         if (replaced) resetServerHostsCache();
       }
       recordRestoreFile("after", { ...said, lastHash: await lastAuditHash() });
-      return { safety, preRestoreLastHash };
+      return { safety, preRestoreLastHash, accounts, audited: auditedOf(after) };
     } finally {
       if (!closed) leaveMaintenance();
     }

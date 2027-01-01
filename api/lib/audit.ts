@@ -297,8 +297,8 @@ export async function lastAuditHash(): Promise<string> {
  * A restore's own record in the file, before and after the database is replaced (whatever
  * the mirror setting): the replaced database rewinds the log, the file doesn't.
  */
-export function recordRestoreFile(phase: "before" | "after", details: { name: string; actorUserId: number | null; actorLabel: string; lastHash: string; outcome?: AuditOutcome; safety?: string; error?: string }): void {
-  appendAuditLine({ at: Date.now(), action: "backup.restore", phase, outcome: details.outcome ?? "ok", actorKind: "user", actorUserId: details.actorUserId, actorLabel: details.actorLabel, name: details.name, safety: details.safety ?? null, lastHash: details.lastHash, error: details.error ?? null });
+export function recordRestoreFile(phase: "before" | "after", details: { name: string; actorUserId: number | null; actorLabel: string; lastHash: string; outcome?: AuditOutcome; safety?: string; error?: string; keptOff?: number[] }): void {
+  appendAuditLine({ at: Date.now(), action: "backup.restore", phase, outcome: details.outcome ?? "ok", actorKind: "user", actorUserId: details.actorUserId, actorLabel: details.actorLabel, name: details.name, safety: details.safety ?? null, lastHash: details.lastHash, error: details.error ?? null, keptOff: details.keptOff ?? [] });
 }
 
 // ---------------------------------------------------------------------------

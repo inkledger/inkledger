@@ -1,4 +1,4 @@
-// A dump restored lets in nobody who was shut out since: the cluster's own command (docker-update.mjs
+// A dump restored lets in nobody who was shut out since, and turns on nobody who was turned off: the cluster's own command (docker-update.mjs
 // --cluster --restore) on deploy/cluster.yml's Postgres, started for this alone (its project, port, volume
 // and folders; removed at the end). The app's own checks say what opens an account before and after.
 //   pnpm exec tsx scripts/restore-access.ts       (Docker running; in scripts/races.mjs's list)
@@ -9,7 +9,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dumpTo, liveAccess, recreateDatabase, restoreDump } from "./lib/docker-ops.mjs";
+import { accountsAfterRollback, dumpTo, liveAccess, recreateDatabase, restoreDump } from "./lib/docker-ops.mjs";
 import { accessEnded } from "./lib/end-access.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -51,17 +51,17 @@ const same = (what: string, got: unknown, wanted: unknown) => {
 };
 /** The command as an administrator runs it, every app process left stopped (there is none). */
 let said = "";
-function restore(dump: string): number | null {
-  const r = spawnSync(process.execPath, ["scripts/docker-update.mjs", "--cluster", "--restore", dump, "--stay-stopped"], { cwd: ROOT, env, encoding: "utf8" });
+function restore(dump: string, ...more: string[]): number | null {
+  const r = spawnSync(process.execPath, ["scripts/docker-update.mjs", "--cluster", "--restore", dump, "--stay-stopped", ...more], { cwd: ROOT, env, encoding: "utf8" });
   if (r.status !== 0) console.log((r.stdout + r.stderr).split("\n").filter(Boolean).slice(-4).map((l) => `  | ${l}`).join("\n"));
-  said = r.stdout;
+  said = r.stdout + r.stderr;
   return r.status;
 }
 /** A dump loaded by hand, with the two commands docs/it/runbook-restore.md gives ("Without the app"). */
-function byHand(dump: string, container: string): number | null {
-  const bash = (line: string) => spawnSync("bash", ["-c", line, "bash", container, dump], { cwd: ROOT, encoding: "utf8" });
+function byHand(dump: string, container: string, keepOff: string): number | null {
+  const bash = (line: string) => spawnSync("bash", ["-c", line, "bash", container, dump, keepOff], { cwd: ROOT, encoding: "utf8" });
   const loaded = bash('docker exec -i "$1" pg_restore -U inkledger -d inkledger --no-owner --exit-on-error < "$2"');
-  return loaded.status || bash('set -o pipefail; node scripts/end-access.mjs | docker exec -i "$1" psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger').status;
+  return loaded.status || bash('set -o pipefail; node scripts/end-access.mjs --keep-off "$3" | docker exec -i "$1" psql -v ON_ERROR_STOP=1 --single-transaction -U inkledger -d inkledger').status;
 }
 
 async function prove(): Promise<void> {
@@ -85,8 +85,16 @@ async function prove(): Promise<void> {
     const owner = await account({ username: "the-owner", role: "admin", passwordHash: "x" });
     const ann = await account({ username: "ann", passwordHash: "x" });
     const invited = await account({ username: "invited" });
-    // Most of the dump: cut in half, it stops inside this row.
+    // On in the dump; turned off, turned off and renamed, erased, and made an owner no more, since.
+    const gone = await account({ username: "gone", passwordHash: "x" });
+    const renamed = await account({ username: "then-name", passwordHash: "x" });
+    const erased = await account({ username: "erased", passwordHash: "x" });
+    const demoted = await account({ username: "demoted", role: "admin", passwordHash: "x" });
+    // Nearly half of the dump: cut at a third, it stops inside this row.
     await account({ username: "large", avatarUrl: randomBytes(1_500_000).toString("hex") });
+    // As much again in a table that comes after it: a dump may also stop where the accounts are whole.
+    await q("CREATE TABLE zz_large (x text)");
+    await q("INSERT INTO zz_large VALUES (?)", randomBytes(1_500_000).toString("hex"));
     const later = Date.now() + 86_400_000;
     const [{ id: idp }] = await q<{ id: number }>("INSERT INTO identity_providers (kind, name, created_at) VALUES ('oidc', 'Corp', 1) RETURNING id");
     const scim = "ikl_scim_restore-proof-0123456789abcdef";
@@ -116,7 +124,14 @@ async function prove(): Promise<void> {
     if (!dumpTo(dump, container)) throw new Error("no dump");
 
     // Shut out since: what the dump still holds open.
-    await q("UPDATE users SET disabled_at = 7 WHERE id = ?", invited.id);
+    await q("UPDATE users SET disabled_at = 7 WHERE id IN (?, ?)", invited.id, gone.id);
+    await q("UPDATE users SET disabled_at = 7, username = 'now-name' WHERE id = ?", renamed.id);
+    await q("UPDATE users SET role = 'member' WHERE id = ?", demoted.id);
+    await q("DELETE FROM users WHERE id = ?", erased.id);
+    /** Who can sign in, by the names the database has. */
+    const on = async () => (await q<{ username: string }>("SELECT username FROM users WHERE disabled_at IS NULL AND username <> 'large' ORDER BY username")).map((u) => u.username);
+    const left = ["ann", "demoted", "the-owner"];
+    same("turned off after the dump", await on(), left);
     await q("UPDATE users SET password_hash = 'y' WHERE id = ?", ann.id);
     const shutOut = (id: number) => getDb().transaction((tx) => endAccessOf(tx, id));
     await shutOut(ann.id);
@@ -133,8 +148,8 @@ async function prove(): Promise<void> {
     };
     same("--cluster --restore ends well", await stopped(() => restore(dump)), 0);
     same("restored: nothing the dump held opens", await opens(), every(false));
-    same("and it names who is on again, and whose password is the old one", said.split("\n").filter((l) => l.startsWith("!")).map((l) => l.split(": ")[1]?.split(".")[0]), ["invited", "ann"]);
-    same("restored: the accounts are the dump's", (await q<{ username: string }>("SELECT username FROM users WHERE username IN ('the-owner', 'ann', 'invited') ORDER BY username")).map((u) => u.username), ["ann", "invited", "the-owner"]);
+    same("restored: whoever was turned off, renamed or not, or erased since is off", await on(), left);
+    same("and it names them, whose password is the old one, and who is an owner again", said.split("\n").filter((l) => l.startsWith("!")).map((l) => l.split(": ")[1]?.split(".")[0]), ["invited, gone, then-name, erased", "ann", "demoted"]);
     same("restored: a key revoked before the dump keeps its date, a used invite stays", [await q("SELECT revoked_at FROM agent_keys WHERE key_hash = 'old'"), await q("SELECT id FROM invites")], [[{ revoked_at: 5 }], [{ id: "used" }]]);
 
     // The same dump by hand, as the runbook says it.
@@ -142,28 +157,78 @@ async function prove(): Promise<void> {
       recreateDatabase((cmd, args) => {
         if (spawnSync(cmd, args, { stdio: "ignore" }).status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed`);
       }, (sql) => ["exec", container, "psql", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "postgres", "-c", sql]);
-    same("by hand: both commands end well", await stopped(() => (emptied(), byHand(dump, container))), 0);
+    same("by hand: both commands end well", await stopped(() => (emptied(), byHand(dump, container, "invited,gone,then-name,erased"))), 0);
     same("by hand: nothing the dump held opens", await opens(), every(false));
+    same("by hand: whoever was named is off", await on(), left);
+    for (const [what, names] of [["nobody named", ""], ["a name there isn't", "nobody-here"], ["every owner named", "the-owner,demoted"]])
+      same(`by hand, ${what}: refused, and nothing of it is done`, await stopped(() => (emptied(), byHand(dump, container, names) !== 0)).then(async (failed) => [failed, (await opens()).session, (await on()).includes("gone")]), [true, true, true]);
+    same("by hand, nobody was turned off: said, and done", [await stopped(() => (emptied(), byHand(dump, container, "none"))), (await opens()).session, (await on()).includes("gone")], [0, false, true]);
+
+    // A database that can't say who was turned off since: nothing is touched until someone does.
+    const files = () => readdirSync(join(dir, "backups")).filter((f) => f.endsWith(".dump")).length;
+    const unsaid = await stopped(() => {
+      emptied();
+      const before = files();
+      return [restore(dump) === 0, files() - before, said.includes("--keep-off"), said.includes("gone"), restore(dump, "--keep-off", "nobody-here") === 0, restore(dump, "--keep-off", "gone,invited,then-name,erased")];
+    });
+    same("an empty database: refused, naming who is on in the dump, then done once told who stays off", unsaid, [false, 0, true, true, false, 0]);
+    same("told who stays off: they are", [await on(), await opens()], [left, every(false)]);
+    await q("UPDATE users SET created_at = created_at + 1");
+    same("another server's database: refused too", await stopped(() => [restore(dump) === 0, said.includes("--keep-off")]), [false, true]);
+    await q("UPDATE users SET created_at = created_at - 1");
+    await q("UPDATE users SET disabled_at = 7 WHERE role = 'admin'");
+    same("no owner would be on: refused", await stopped(() => [restore(dump) === 0, said.includes("No owner would be on")]), [false, true]);
+    await q("UPDATE users SET disabled_at = NULL WHERE role = 'admin'");
+
+    // The app's own restore (a server running alone), its tools run in the database's container on this same dump.
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    // The dump on its input, in place of its path; the address is the container's own.
+    writeFileSync(join(bin, "pg_restore"), `#!/bin/bash\nfile="\${!#}"\nexec docker exec -i ${container} pg_restore "\${@:1:$#-1}" < "$file"\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "psql"), `#!/bin/bash\nexec docker exec -i ${container} psql "\${@:1:$#-1}" -U inkledger -d inkledger\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "pg_dump"), `#!/bin/bash\nfor a in "$@"; do case "$a" in --file=*) out="\${a#--file=}";; esac; done\nexec docker exec ${container} pg_dump -U inkledger -Fc inkledger > "$out"\n`, { mode: 0o755 });
+    Object.assign(process.env, { BACKUP_DIR: join(dir, "app-backups"), AUDIT_DIR: join(dir, "audit"), PG_RESTORE_BIN: join(bin, "pg_restore"), PSQL_BIN: join(bin, "psql"), PG_DUMP_BIN: join(bin, "pg_dump") });
+    mkdirSync(join(dir, "app-backups"));
+    const NAME = "inkledger-20260101-000000.dump";
+    writeFileSync(join(dir, "app-backups", NAME), readFileSync(dump));
+    const { restoreBackup, restorePreview } = await import("../api/backup");
+    await q("UPDATE users SET username = 'now-name', disabled_at = 7 WHERE id = ?", renamed.id);
+    await q("UPDATE users SET disabled_at = 7 WHERE id IN (?, ?)", gone.id, invited.id);
+    await q("UPDATE users SET role = 'member' WHERE id = ?", demoted.id);
+    await q("UPDATE users SET password_hash = 'y' WHERE id = ?", ann.id);
+    await q("DELETE FROM users WHERE id = ?", erased.id);
+    const expected = { keptOff: ["invited", "gone", "then-name", "erased"], oldPassword: ["ann"], ownerAgain: ["demoted"] };
+    same("the app says before what it will do", await restorePreview(NAME), { ...expected, ask: null });
+    same("the app's restore does it", (await restoreBackup(NAME)).accounts, expected);
+    same("the app's restore: nothing the dump held opens, whoever was off is off", [await opens(), await on()], [every(false), left]);
+    await q("UPDATE users SET created_at = created_at + 1");
+    same("the app, on another server's data: refused", await restoreBackup(NAME).then(() => "done", (e: Error & { kind?: string }) => e.kind), "accounts");
+    same("the app, told who stays off", [(await restoreBackup(NAME, { stayOff: [gone.id, invited.id] })).accounts.keptOff, await on()], [["invited", "gone"], ["ann", "demoted", "erased", "the-owner", "then-name"]]);
 
     // A dump cut short while a table is being read: nothing of it stays, whatever it had loaded so far.
     const whole = readFileSync(dump);
     const cut = join(dir, "cut.dump");
-    writeFileSync(cut, whole.subarray(0, Math.floor(whole.length * 0.5)));
+    const cutAt = (share: number) => writeFileSync(cut, whole.subarray(0, Math.floor(whole.length * share)));
+    cutAt(0.33);
+    same("a dump cut short among its accounts: refused, with nothing changed", [await stopped(() => restore(cut) === 0), (await on()).length > 0], [false, true]);
+    cutAt(0.8);
     const again = await stopped(() => {
-      same("a dump cut short is a failed restore", restore(cut) === 0, false);
+      same("a dump cut short later is a failed restore", restore(cut) === 0, false);
       const tables = spawnSync("docker", ["exec", container, "psql", "-U", "inkledger", "-d", "inkledger", "-Atc", "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"], { encoding: "utf8" });
       same("and leaves an empty database, not one that lets in", tables.stdout.trim(), "0");
       // The run dumped what was there before loading anything.
       const safety = readdirSync(join(dir, "backups")).filter((f) => f.endsWith(".dump")).sort();
-      return restore(join(dir, "backups", safety.at(-1) ?? ""));
+      // The database is empty now: it can't say who was turned off since that dump, made a moment ago. Nobody.
+      return restore(join(dir, "backups", safety.at(-1) ?? ""), "--keep-off", "none");
     });
     same("the dump taken first brings it back", [again, (await q("SELECT 1 FROM users WHERE username = 'ann'")).length], [0, 1]);
 
     // An update's rollback (docker-update.mjs, docker-cluster.mjs) loads the dump it made a moment before:
     // as it was when nobody was shut out meanwhile, ending access when someone was or nobody can say.
     const back = (endAccess: boolean) => {
+      const { off } = accountsAfterRollback(update, container);
       emptied();
-      restoreDump(update, container, { endAccess });
+      restoreDump(update, container, { endAccess, off });
     };
     const fresh = newAgentKey();
     await q("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (?, ?, 'fresh', 1)", ann.id, agentKeyHash(fresh));
@@ -182,6 +247,13 @@ async function prove(): Promise<void> {
     same("a key revoked since: access ends", since, true);
     await stopped(() => back(since));
     same("rolled back: the key stays revoked", [(await agentKeyUser(`Bearer ${fresh}`)) !== null, await q("SELECT id FROM sessions")], [false, []]);
+    // Turned off meanwhile with nothing open, so that no key or session says it.
+    const quietOne = await account({ username: "quiet" });
+    if (!dumpTo(update, container)) throw new Error("no dump");
+    const open = liveAccess(container);
+    await q("UPDATE users SET disabled_at = 7 WHERE id = ?", quietOne.id);
+    await stopped(() => back(accessEnded(open, liveAccess(container))));
+    same("rolled back: an account turned off meanwhile is off", (await on()).includes("quiet"), false);
     same("a database that can't say ends access too", accessEnded(then, liveAccess("no-such-container")), true);
   } finally {
     await closeDb();

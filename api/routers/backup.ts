@@ -17,6 +17,7 @@ import {
   listBackups,
   nextRun,
   restoreBackup,
+  restorePreview,
   runBackup,
   setBackupSettings,
 } from "../backup";
@@ -56,7 +57,7 @@ const fail = (e: unknown) => {
     e instanceof BackupError || e instanceof OffsiteError
       ? e.kind === "invalid"
         ? "BAD_REQUEST"
-        : e.kind === "busy"
+        : e.kind === "busy" || e.kind === "accounts"
           ? "CONFLICT"
           : "NOT_FOUND"
       : e instanceof UnsafeUrlError
@@ -150,8 +151,8 @@ export const backupRouter = createRouter({
       const got = await fetchOffsite(input.name);
       const keep = ctx.sessionId && ctx.user.username ? { id: ctx.sessionId, userId: ctx.user.id, username: ctx.user.username, deviceId: rememberedDeviceId(ctx.req) } : undefined;
       const done = await restoreBackup(got.name, { keepSession: keep, by: { userId: ctx.user.id, label: ctx.user.username ?? ctx.user.displayName } });
-      ctx.audit.set({ action: "restore.completed", after: { name: got.name, safety: done.safety, preRestoreLastHash: done.preRestoreLastHash } });
-      return { safety: done.safety, data: got.data };
+      ctx.audit.set({ action: "restore.completed", after: { name: got.name, safety: done.safety, preRestoreLastHash: done.preRestoreLastHash, ...done.audited } });
+      return { safety: done.safety, data: got.data, ...done.accounts };
     } catch (e) {
       throw fail(e);
     }
@@ -190,19 +191,29 @@ export const backupRouter = createRouter({
     }
   }),
 
+  /** Before restoring one: what becomes of its accounts (who stays off, whose password is the old one), or whom to say it of. */
+  restorePreview: restoring.input(z.object({ name: z.string().max(100) })).query(async ({ input, ctx }) => {
+    if (!ctx.user.access.owner) throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
+    try {
+      return await restorePreview(input.name);
+    } catch (e) {
+      throw fail(e);
+    }
+  }),
+
   /**
    * Owners only: the backup's accounts come back with it, so whoever restores could take
    * back an access it no longer has (running backups is not managing accounts).
    */
-  restore: restoring.input(z.object({ name: z.string().max(100) })).mutation(async ({ input, ctx }) => {
+  restore: restoring.input(z.object({ name: z.string().max(100), stayOff: z.array(z.number().int().positive()).max(100_000).optional() })).mutation(async ({ input, ctx }) => {
     if (!ctx.user.access.owner) throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
     ctx.audit.set({ target: { type: "backup", id: input.name }, after: { name: input.name } });
     try {
       const keep = ctx.sessionId && ctx.user.username ? { id: ctx.sessionId, userId: ctx.user.id, username: ctx.user.username, deviceId: rememberedDeviceId(ctx.req) } : undefined;
-      const done = await restoreBackup(input.name, { keepSession: keep, by: { userId: ctx.user.id, label: ctx.user.username ?? ctx.user.displayName } });
+      const done = await restoreBackup(input.name, { keepSession: keep, stayOff: input.stayOff, by: { userId: ctx.user.id, label: ctx.user.username ?? ctx.user.displayName } });
       // The log is the backup's now: its first event after the restore says what came before.
-      ctx.audit.set({ action: "restore.completed", after: { name: input.name, safety: done.safety, preRestoreLastHash: done.preRestoreLastHash } });
-      return { safety: done.safety };
+      ctx.audit.set({ action: "restore.completed", after: { name: input.name, safety: done.safety, preRestoreLastHash: done.preRestoreLastHash, ...done.audited } });
+      return { safety: done.safety, ...done.accounts };
     } catch (e) {
       throw fail(e);
     }

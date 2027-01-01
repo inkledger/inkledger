@@ -9,16 +9,7 @@ import { formatBytes } from "@/lib/devices";
 import { failureText, toastError } from "@/lib/errorText";
 import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup";
 import { SegmentedControl } from "@/components/app/SegmentedControl";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { RestoreBackupDialog } from "@/components/settings/sections/RestoreBackup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -104,13 +95,6 @@ export default function BackupOffsite({ info, canRestore }: { info: Info; canRes
   const [showCopies, setShowCopies] = useState(false);
   const copies = trpc.backup.offsiteList.useQuery(undefined, { enabled: showCopies && saved.kind !== "none", retry: false });
   const [restoring, setRestoring] = useState<string | null>(null);
-  const restore = trpc.backup.offsiteRestore.useMutation({
-    onSuccess: r => {
-      toast.success(t("settings.backup.restored"), { description: t("settings.backup.restoredHint", { safety: r.safety }) });
-      setTimeout(() => window.location.reload(), 1200);
-    },
-    onError: e => toast.error(t("settings.backup.restoreFailed", { message: failureText(e) })),
-  });
   const drill = trpc.backup.drill.useMutation({
     onSuccess: () => {
       void refresh();
@@ -269,7 +253,7 @@ export default function BackupOffsite({ info, canRestore }: { info: Info; canRes
                     </span>
                   </span>
                   {canRestore && (
-                    <Button variant="outline" size="sm" disabled={restore.isPending} onClick={() => setRestoring(c.name)}>
+                    <Button variant="outline" size="sm" onClick={() => setRestoring(c.name)}>
                       <RotateCcw />
                       {t("settings.backup.restore")}
                     </Button>
@@ -307,18 +291,7 @@ export default function BackupOffsite({ info, canRestore }: { info: Info; canRes
         </SettingsRow>
       </SettingsGroup>
 
-      <AlertDialog open={restoring !== null} onOpenChange={o => !o && setRestoring(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("settings.backup.offsite.restoreTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t("settings.backup.offsite.restoreBody")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => restoring && restore.mutate({ name: restoring })}>{t("settings.backup.restore")}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {restoring && <RestoreBackupDialog name={restoring} offsite onClose={() => setRestoring(null)} />}
     </>
   );
 }

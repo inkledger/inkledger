@@ -1028,7 +1028,9 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   },
   "restore.completed": {
     "kept": [
+      "keptOff",
       "name",
+      "ownerAgain",
       "preRestoreLastHash",
       "safety",
     ],
@@ -1082,6 +1084,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "scim.deactivateUser": {
     "kept": [
       "active",
+      "provisioningEnded",
       "scimType",
       "status",
       "userName",
@@ -1100,6 +1103,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "scim.patchUser": {
     "kept": [
       "active",
+      "provisioningEnded",
       "scimType",
       "status",
       "userName",
@@ -1110,6 +1114,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "scim.reactivateUser": {
     "kept": [
       "active",
+      "provisioningEnded",
       "userName",
       "username",
     ],
@@ -1118,6 +1123,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "scim.replaceUser": {
     "kept": [
       "active",
+      "provisioningEnded",
       "scimType",
       "status",
       "userName",
@@ -1458,6 +1464,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "users.setDisabled": {
     "kept": [
       "disabled",
+      "provisioningEnded",
       "username",
     ],
     "redacted": 17,

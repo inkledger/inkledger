@@ -7,16 +7,7 @@ import { formatBytes } from "@/lib/devices";
 import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup";
 import { SegmentedControl } from "@/components/app/SegmentedControl";
 import { ErrorState } from "@/components/app/States";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { RestoreBackupDialog } from "@/components/settings/sections/RestoreBackup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -61,13 +52,6 @@ export function BackupSection() {
       void refresh();
       toast.error(t("settings.backup.failed", { message: failureText(e) }));
     },
-  });
-  const restore = trpc.backup.restore.useMutation({
-    onSuccess: r => {
-      toast.success(t("settings.backup.restored"), { description: t("settings.backup.restoredHint", { safety: r.safety }) });
-      setTimeout(() => window.location.reload(), 1200);
-    },
-    onError: e => toast.error(t("settings.backup.restoreFailed", { message: failureText(e) })),
   });
   const [restoring, setRestoring] = useState<string | null>(null);
 
@@ -196,7 +180,7 @@ export function BackupSection() {
                 )}
                 {/* Owners only: the backup's accounts come back with it. */}
                 {canRestore && (
-                  <Button variant="outline" size="sm" disabled={restore.isPending} onClick={() => setRestoring(f.name)}>
+                  <Button variant="outline" size="sm" onClick={() => setRestoring(f.name)}>
                     <RotateCcw />
                     {t("settings.backup.restore")}
                   </Button>
@@ -211,20 +195,7 @@ export function BackupSection() {
         <BackupOffsite info={info.data} canRestore={canRestore} />
       </Suspense>
 
-      <AlertDialog open={restoring !== null} onOpenChange={o => !o && setRestoring(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("settings.backup.restoreTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("settings.backup.restoreBody")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => restoring && restore.mutate({ name: restoring })}>{t("settings.backup.restore")}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {restoring && <RestoreBackupDialog name={restoring} onClose={() => setRestoring(null)} />}
     </>
   );
 }

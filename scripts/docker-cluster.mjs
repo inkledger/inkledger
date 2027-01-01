@@ -18,8 +18,9 @@ import { spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { canarySwitchNote, colourOf, otherColour, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
-import { accountsBack, accountsNow, dumpTo, liveAccess, newImages as buildImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump as restoreDumpInto, stamp } from "./lib/docker-ops.mjs";
+import { accountsAfterRollback, accountsInDump, accountsNow, dumpTo, liveAccess, newImages as buildImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump as restoreDumpInto, stamp } from "./lib/docker-ops.mjs";
 import { accessEnded } from "./lib/end-access.mjs";
+import { accountName, accountsAfter, accountsSaid, namedIn } from "./lib/restore-accounts.mjs";
 
 const WORKER = "inkledger-worker";
 const CANARY = "inkledger-canary";
@@ -35,7 +36,7 @@ const ASSETS_IN_IMAGE = "/app/dist/public/assets";
  *   root: string, project: string, compose: string, image: string, backups: string,
  *   releaseImage: string | undefined, runnerImage: string, releaseRunnerImage: string | undefined,
  *   runnerEnvFile: string, withRunner: boolean, projectExplicit: boolean,
- *   opts: { dry: boolean, noBackup: boolean, rehearse: boolean, cluster: boolean, yes: boolean, stayStopped: boolean, canary: string | null, restore: string | null },
+ *   opts: { dry: boolean, noBackup: boolean, rehearse: boolean, cluster: boolean, yes: boolean, stayStopped: boolean, canary: string | null, restore: string | null, keepOff: string[] | null },
  * }} cfg
  */
 export async function main(cfg) {
@@ -225,20 +226,23 @@ export async function main(cfg) {
     return file;
   }
 
-  /** Who a restore let back in, to say once everything else is said. @type {string | null} */
+  /** What a restore did of the accounts, to say once everything else is said. @type {string | null} */
   let accounts = null;
   /**
    * The database replaced by a dump. Every app process must be stopped. endAccess: what opened an
    * account in it opens nothing any more (everyone signs in again, makes new keys and tokens).
+   * after: who is on once it is in (restore-accounts.mjs).
+   * @param {string} file
+   * @param {{ endAccess: boolean, after: import("./lib/restore-accounts.mjs").AccountsAfter | null }} o
    */
-  function restoreDump(file, { endAccess }) {
-    if (endAccess) console.log("  Its sessions, keys, tokens and links end with it: everyone signs in again");
-    const before = dry ? null : accountsNow(dbContainer());
+  function restoreDump(file, { endAccess, after }) {
+    const off = after?.off ?? [];
+    if (endAccess || off.length) console.log("  Its sessions, keys, tokens and links end with it: everyone signs in again");
     recreateDatabase(run, psql);
     console.log(`$ docker ${pgRestoreArgs("<db>").join(" ")} < ${file}`);
     if (dry) return;
-    restoreDumpInto(file, dbContainer(), { endAccess });
-    accounts = accountsBack(before, accountsNow(dbContainer()));
+    restoreDumpInto(file, dbContainer(), { endAccess, off });
+    accounts = after && accountsSaid(after);
   }
 
   // ── nginx ────────────────────────────────────────────────────────────────
@@ -390,14 +394,37 @@ export async function main(cfg) {
         closeSync(fd);
       }
     }
+    // Who was turned off since it was made: the database it replaces says it, or the administrator does, before anything changes.
+    const held = dry ? [] : accountsInDump(file, dbContainer());
+    let stayOff = null;
+    try {
+      stayOff = opts.keepOff && !dry ? namedIn(held, opts.keepOff) : null;
+    } catch (e) {
+      fail(`✗ --keep-off: ${e instanceof Error ? e.message : String(e)}. Nothing changed.`, "unchanged");
+    }
+    const said = (after) => {
+      const on = after.on.map(accountName).join(", ");
+      if (after.refused === "who")
+        return [
+          "✗ Nobody can say who was turned off since that dump: the database here doesn't answer, is empty, or isn't the one the dump was made of.",
+          `  On in the dump: ${on}`,
+          "  Check them against who works here now, then run this again with who stays off: --keep-off ann,bob (or --keep-off none)",
+        ].join("\n");
+      if (after.refused === "owner") return `✗ No owner would be on after it: every owner of the dump (${after.on.filter((a) => a.owner).map(accountName).join(", ")}) is off, or gone, here, or in --keep-off. Turn one on first (Settings › Users, or node dist/cli.js reset-password <username>).`;
+      return null;
+    };
+    const first = dry ? null : accountsAfter(held, accountsNow(dbContainer()), stayOff);
+    if (first && said(first)) fail(`${said(first)}\n  Nothing changed.`, "unchanged");
     touched = true;
     // Every app process stops first: none writes (or sends to a tracker) while the database goes back.
     const running = out("docker", compose("ps", "--services", "--status", "running")).split("\n").filter((s) => s && s !== DB && s !== NGINX);
     if (running.length) stop(...running);
     // What the database holds now, kept: a wrong dump restored can be undone.
     const safety = dump();
-    // Whoever was shut out since that dump was made stays out.
-    restoreDump(file, { endAccess: true });
+    // Whoever was shut out since that dump was made stays out. Asked again now that nothing writes: someone may have been turned off a moment ago.
+    const after = dry ? null : accountsAfter(held, accountsNow(dbContainer()), stayOff);
+    if (after && said(after)) fail(`${said(after)}\n  The database was not touched; stopped: ${running.join(", ") || "nothing"}.`);
+    restoreDump(file, { endAccess: true, after });
     if (opts.stayStopped) {
       console.log(`✓ Restored ${file}${safety ? ` (the database before it: ${safety})` : ""}; every app process stays stopped`);
       if (accounts) console.log(accounts);
@@ -561,8 +588,9 @@ export async function main(cfg) {
           ].join("\n"),
         );
       }
-      // Access taken away since the dump (or a database that can't say) stays away.
-      restoreDump(file, { endAccess: accessEnded(accessThen, liveAccess(dbContainer())) });
+      // Access taken away since the dump (or a database that can't say) stays away. Nobody is asked here: the
+      // dump is this run's, made with everything stopped, and the version before must come back.
+      restoreDump(file, { endAccess: accessEnded(accessThen, liveAccess(dbContainer())), after: dry ? null : accountsAfterRollback(file, dbContainer()) });
       if (!previous) fail("✗ No previous image to go back to: the database is as it was before the update, every app process is stopped.");
       // The canary stays off (it was stopped): its server leaves nginx, else :8443 answers 502.
       canaryOff();

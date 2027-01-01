@@ -13,6 +13,7 @@ export const PACKAGE_FILES = [
   "scripts/lib/docker-ops.mjs",
   "scripts/lib/end-access.mjs",
   "scripts/lib/migration-compat.mjs",
+  "scripts/lib/restore-accounts.mjs",
 ];
 
 /** @param {string} short */

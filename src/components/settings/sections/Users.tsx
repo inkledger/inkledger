@@ -13,6 +13,7 @@ import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { SettingsGroup } from "@/components/settings/SettingsGroup";
 import { Chip } from "@/components/app/Chip";
+import { namesList } from "@/components/chat/chatText";
 import { FormError } from "@/components/auth/AuthShell";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -492,7 +493,13 @@ export function UsersSection() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="[overflow-wrap:anywhere]">{t("settings.users.turnOffAsk", { name: turningOff ? personName(turningOff) : "" })}</AlertDialogTitle>
-            <AlertDialogDescription>{t("settings.users.turnOffHint")}</AlertDialogDescription>
+            <AlertDialogDescription asChild>
+              <div className="grid gap-2 [overflow-wrap:anywhere]">
+                <p>{t("settings.users.turnOffHint")}</p>
+                {/* Whoever made a directory's token takes it with them: said before, as people leaving would no longer be turned off from there. */}
+                {turningOff && turningOff.provisions.length > 0 && <p>{t("settings.users.turnOffProvisioning", { names: namesList(turningOff.provisions, turningOff.provisions.length) })}</p>}
+              </div>
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>

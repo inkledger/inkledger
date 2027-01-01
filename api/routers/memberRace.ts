@@ -134,6 +134,13 @@ async function prove(): Promise<void> {
   const calm = await account({ passwordHash });
   same("a sign-in alone", [await signIn(calm.username)().then(() => "done", String), await sessionsOf(calm.id)], ["done", 1]);
 
+  // An account being turned off: the SCIM token it asks for meanwhile isn't made.
+  const leaving = await account({ role: "admin" });
+  const asked = await during(["UPDATE users SET disabled_at = 7 WHERE id = $1", leaving.id], () => as(leaving).sso.createScimToken({ providerId: idp, label: "" }));
+  same("a SCIM token asked for while its maker is turned off", [asked, (await q("SELECT 1 FROM scim_tokens WHERE created_by = ?", leaving.id)).length], [["FORBIDDEN"], 0]);
+  const staying = await account({ role: "admin" });
+  same("a SCIM token alone", [await as(staying).sso.createScimToken({ providerId: idp, label: "" }).then(() => "done", String), (await q("SELECT 1 FROM scim_tokens WHERE created_by = ?", staying.id)).length], ["done", 1]);
+
   // A lead being put in, not yet committed: whoever only manages teams waits, then may not delete it.
   const makeTeam = async (name: string) => (await q<{ id: number }>("INSERT INTO teams (name, created_at) VALUES (?, 1) RETURNING id", name))[0].id;
   const isTeam = async (id: number) => (await q("SELECT 1 FROM teams WHERE id = ?", id)).length > 0;
